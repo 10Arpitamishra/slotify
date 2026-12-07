@@ -1,0 +1,183 @@
+'use strict';
+/* =========================================================
+   Slotify — shared helpers, state and timetable logic
+   ========================================================= */
+const DAYN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const DAYFULL={Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
+const pad=n=>String(n).padStart(2,'0');
+const iso=dt=>dt.getFullYear()+'-'+pad(dt.getMonth()+1)+'-'+pad(dt.getDate());
+const today=()=>iso(new Date());
+const parseISO=s=>{const a=String(s||'').slice(0,10).split('-').map(Number);return new Date(a[0]||2000,(a[1]||1)-1,a[2]||1)};
+const addDays=(s,n)=>{const d=parseISO(s);d.setDate(d.getDate()+n);return iso(d)};
+const niceDate=(s,o)=>parseISO(s).toLocaleDateString(undefined,o||{weekday:'short',day:'numeric',month:'short'});
+const niceTime=t=>t?new Date(t).toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}):'';
+const toMin=t=>{const a=String(t||'0:0').split(':').map(Number);return (a[0]||0)*60+(a[1]||0)};
+const fmtMin=m=>pad(Math.floor(m/60)%24)+':'+pad(m%60);
+const slug=s=>String(s||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60);
+const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm=s=>String(s||'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+const idOk=s=>/^[A-Z0-9_-]{2,40}$/.test(s);
+const cleanId=s=>String(s||'').trim().toUpperCase().replace(/\s+/g,'');
+const clone=o=>JSON.parse(JSON.stringify(o||{}));
+const plural=(n,w,ws)=>n+' '+(n===1?w:(ws||w+'s'));
+const ICON={
+home:'<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+grid:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>',
+swap:'<path d="M7 7h13l-4-4M17 17H4l4 4"/>',
+cal:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+inbox:'<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-7z"/>',
+bell:'<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21h4"/>',
+gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+key:'<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 21 2M16 7l3 3M18 5l2 2"/>',
+paste:'<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+plus:'<path d="M12 5v14M5 12h14"/>',check:'<path d="M20 6 9 17l-5-5"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',
+alert:'<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+left:'<path d="m15 18-6-6 6-6"/>',right:'<path d="m9 18 6-6-6-6"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+note:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+eye:'<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>',
+history:'<path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/>',
+send:'<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
+users:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+week:'<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 13h2M12 13h2M16 13h2M8 17h2M12 17h2"/>',
+trash:'<path d="M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+print:'<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+down:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+out:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+refresh:'<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"/>'
+};
+const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]||''}</svg>`;
+
+/* ---------- state ---------- */
+const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],notes:{},people:{}});
+const S={
+  token:null,me:null,stamp:0,loaded:false,offline:false,savedAt:null,lastPin:null,
+  d:emptyData(),
+  ui:{screen:'boot',tab:null,cls:null,date:today(),view:'class',src:'draft',freeDay:null,tch:null,as:null,tdate:today(),ptab:'teacher',sview:'day'},
+};
+
+/* ---------- data accessors ---------- */
+const P=()=>S.d.profile;
+const days=()=>P()?.days||[];
+const periods=()=>P()?.periods||[];
+function nPeriods(di){const p=P();if(!p)return 0;const n=periods().length;return (p.satPeriods&&days()[di]==='Sat')?Math.min(+p.satPeriods,n):n}
+const dayIdx=date=>days().indexOf(DAYN[parseISO(date).getDay()]);
+const lunchAfter=()=>+(P()?.lunchAfter||0);
+const T=id=>S.d.teachers[id];
+const tName=id=>id?(T(id)?.name||id):'—';
+const cName=cid=>S.d.classes[cid]?.name||cid||'—';
+const SUB=id=>S.d.subjects[id];
+const sName=id=>SUB(id)?.name||id||'';
+const sShort=id=>SUB(id)?.short||SUB(id)?.name||id||'';
+const rName=id=>S.d.rooms[id]?.name||id||'';
+const sortBy=(obj,f)=>Object.keys(obj).sort((a,b)=>String(f(obj[a],a)).localeCompare(String(f(obj[b],b)),undefined,{numeric:true}));
+const classIds=()=>sortBy(S.d.classes,c=>c.name);
+const teacherIds=()=>sortBy(S.d.teachers,t=>t.name);
+const subjectIds=()=>sortBy(S.d.subjects,s=>s.name);
+const roomIds=()=>sortBy(S.d.rooms,r=>r.name);
+const cellsOf=(src,cid)=>(S.d[src]&&S.d[src][cid])||{};
+function sortObj(o){const r={};Object.keys(o).sort().forEach(k=>{if(o[k]&&(o[k].s||o[k].t))r[k]={s:o[k].s||'',t:o[k].t||'',r:o[k].r||''}});return r}
+function changedClasses(){return classIds().filter(cid=>JSON.stringify(sortObj(cellsOf('draft',cid)))!==JSON.stringify(sortObj(cellsOf('live',cid))))}
+function busyMap(src){const m={};for(const cid in S.d.classes){const cells=cellsOf(src,cid);for(const k in cells){const c=cells[k];if(!c)continue;const e=m[k]||(m[k]={t:{},r:{}});if(c.t)(e.t[c.t]||(e.t[c.t]=[])).push(cid);if(c.r)(e.r[c.r]||(e.r[c.r]=[])).push(cid)}}return m}
+function teacherDay(src,tid,di){const out=[];for(const cid in S.d.classes){const cells=cellsOf(src,cid);for(let p=1;p<=nPeriods(di);p++){const c=cells[di+'-'+p];if(c&&c.t===tid)out.push({p,cid,...c})}}return out.sort((a,b)=>a.p-b.p)}
+function teacherWeekCount(src,tid){let n=0;for(const cid in S.d.classes){const cells=cellsOf(src,cid);for(const k in cells)if(cells[k]?.t===tid)n++}return n}
+const subjColor=id=>'c'+((SUB(id)?.c??0)%10);
+
+/* ---------- checks ---------- */
+function issues(src){
+  const out=[];const p=P();if(!p)return out;
+  const add=(lvl,cid,k,msg)=>out.push({lvl,cid,k,msg});
+  const bm=busyMap(src);
+  for(const k in bm){const e=bm[k];const di=+k.split('-')[0],pp=+k.split('-')[1];if(di>=days().length||pp>nPeriods(di))continue;
+    for(const t in e.t)if(e.t[t].length>1)e.t[t].forEach(cid=>add('err',cid,k,`${tName(t)} is booked in ${e.t[t].map(cName).join(' and ')} at the same time`));
+    for(const r in e.r){const cls=e.r[r],room=S.d.rooms[r];if(!room)continue;const str=cls.reduce((a,c)=>a+(+S.d.classes[c]?.strength||0),0);
+      if(cls.length>1&&!room.shared)cls.forEach(cid=>add('err',cid,k,`${room.name} is booked by ${cls.map(cName).join(' and ')} at the same time`));
+      else if(+room.capacity&&str>+room.capacity)cls.forEach(cid=>add('err',cid,k,`${room.name} holds ${room.capacity}, but ${cls.length>1?'these classes have':cName(cid)+' has'} ${str} students`));}
+  }
+  for(const cid of classIds()){const cells=cellsOf(src,cid);
+    for(const k in cells){const c=cells[k];if(!c)continue;const di=+k.split('-')[0],pp=+k.split('-')[1];if(di>=days().length||pp>nPeriods(di))continue;
+      const s=SUB(c.s);
+      if(c.s&&!c.t)add('warn',cid,k,`${sName(c.s)} has no teacher yet`);
+      if(c.t&&!T(c.t))add('warn',cid,k,`Teacher ID ${c.t} is not in your teacher list`);
+      if(s&&s.kind==='lab'&&c.r&&S.d.rooms[c.r]?.type!=='lab')add('warn',cid,k,`${s.name} usually needs a lab; ${rName(c.r)} is not a lab`);
+      if(s&&s.kind==='sports'&&p.noSportsAfterLunch&&lunchAfter()&&pp>lunchAfter())add('warn',cid,k,`${s.name} is after lunch — your rule says no sports after lunch`);
+      if(c.t&&T(c.t)&&(T(c.t).subjects||[]).length&&c.s&&!(T(c.t).subjects||[]).includes(c.s))add('warn',cid,k,`${tName(c.t)} doesn't usually teach ${sName(c.s)}`);
+    }}
+  for(const tid of teacherIds())for(let di=0;di<days().length;di++){const list=teacherDay(src,tid,di);if(!list.length)continue;
+    const maxDay=+T(tid).maxPerDay||+p.maxPerDay||0,maxRow=+p.maxInRow||0;
+    if(maxDay&&list.length>maxDay)add('warn',list[0].cid,di+'-'+list[0].p,`${tName(tid)} has ${list.length} periods on ${DAYFULL[days()[di]]} (limit ${maxDay})`);
+    if(maxRow){let run=1,best=1,at=list[0];for(let i=1;i<list.length;i++){run=(list[i].p===list[i-1].p+1&&list[i-1].p!==lunchAfter())?run+1:1;if(run>best){best=run;at=list[i]}}
+      if(best>maxRow)add('warn',at.cid,di+'-'+at.p,`${tName(tid)} teaches ${best} periods in a row on ${DAYFULL[days()[di]]} (limit ${maxRow})`);}
+  }
+  return out;
+}
+
+/* ---------- calendar, absence and cover logic ---------- */
+const KINDS={holiday:'Holiday',exam:'Exam',event:'Event / trip',ptm:'Parent meeting',duty:'Outside duty',other:'Other'};
+const PARTS={full:'Full day',first:'First half',second:'Second half'};
+const inRange=(date,ev)=>date>=ev.from&&date<=(ev.to||ev.from);
+function eventsOn(date){return Object.entries(S.d.calendar).filter(([,e])=>inRange(date,e)).map(([id,e])=>({id,...e}))}
+function closedOn(date){return eventsOn(date).find(e=>e.kind==='holiday'&&!(e.classes||[]).length)}
+function classOut(date,cid){return eventsOn(date).find(e=>['holiday','event','exam'].includes(e.kind)&&(e.classes||[]).includes(cid))}
+function partCovers(part,p){if(!part||part==='full')return true;const la=lunchAfter()||Math.ceil(periods().length/2);return part==='first'?p<=la:p>la}
+function awayOn(date){
+  const m={};
+  for(const [id,a] of Object.entries(S.d.absences))if(a.date===date)m[a.tid]={part:a.part||'full',why:a.why||'Away',pending:false,id};
+  for(const e of eventsOn(date))if(e.kind==='duty')for(const t of e.teachers||[])if(!m[t])m[t]={part:'full',why:e.title||'Duty',pending:false,duty:true};
+  for(const r of S.d.requests){if(r.status!=='pending'||!['leave','today'].includes(r.type))continue;
+    if(date>=r.from&&date<=(r.to||r.from)&&!m[r.tid])m[r.tid]={part:r.part||'full',why:r.type==='today'?'Says not coming':'Asked for leave',pending:true,rid:r.id}}
+  return m;
+}
+const awayAt=(info,p)=>info&&partCovers(info.part,p);
+function coversOn(date){return Object.entries(S.d.covers).filter(([,c])=>c.date===date).map(([id,c])=>({id,...c}))}
+function weekStart(date){const d=parseISO(date);const wd=(d.getDay()+6)%7;d.setDate(d.getDate()-wd);return iso(d)}
+function coversThisWeek(tid,date){const ws=weekStart(date),we=addDays(ws,6);return Object.values(S.d.covers).filter(c=>c.sub===tid&&c.date>=ws&&c.date<=we).length}
+function candidates(date,cid,p,subj){
+  const di=dayIdx(date);if(di<0)return[];
+  const bm=busyMap('live')[di+'-'+p]||{t:{}};const away=awayOn(date);const cov=coversOn(date);
+  const res=[];
+  for(const tid of teacherIds()){
+    if(awayAt(away[tid],p))continue;
+    if((bm.t[tid]||[]).some(c=>!classOut(date,c)))continue;
+    if(cov.some(c=>c.sub===tid&&+c.p===+p))continue;
+    const own=teacherDay('live',tid,di).filter(x=>!classOut(date,x.cid)).length;
+    const load=own+cov.filter(c=>c.sub===tid).length;
+    const wk=coversThisWeek(tid,date);
+    const teaches=subj&&(T(tid).subjects||[]).includes(subj);
+    const ct=S.d.classes[cid]?.ct===tid;
+    const maxDay=+T(tid).maxPerDay||+P()?.maxPerDay||99;
+    let score=100-load*8-wk*5+(teaches?12:0)+(ct?6:0);if(load>=maxDay)score-=40;
+    const why=[`${plural(load,'period')} that day`,`${plural(wk,'cover')} this week`];
+    if(teaches)why.unshift('teaches '+sShort(subj));if(ct)why.unshift('class teacher');
+    res.push({tid,score,why,load});
+  }
+  return res.sort((a,b)=>b.score-a.score);
+}
+function schoolDaysBetween(from,to){const out=[];let d=from;const end=to&&to>=from?to:from;let guard=0;while(d<=end&&guard++<120){if(dayIdx(d)>=0&&!closedOn(d))out.push(d);d=addDays(d,1)}return out}
+function coverNeeds(date){const di=dayIdx(date);const res={list:[],need:0,done:0,away:{}};if(di<0||closedOn(date))return res;
+  const away=awayOn(date);res.away=away;
+  for(const tid in away){const info=away[tid];for(const x of teacherDay('live',tid,di)){if(!awayAt(info,x.p))continue;const id=`${date}_${x.cid}_${x.p}`;res.list.push({tid,info,...x,out:classOut(date,x.cid),id,cover:S.d.covers[id]})}}
+  const need=res.list.filter(x=>!x.out);res.need=need.length;res.done=need.filter(x=>x.cover).length;return res}
+
+/* ---------- ui primitives ---------- */
+function toast(msg,kind){const box=document.getElementById('toasts');const el=document.createElement('div');el.className='toast'+(kind==='err'?' err':'');el.textContent=msg;box.appendChild(el);while(box.children.length>3)box.firstChild.remove();setTimeout(()=>el.remove(),kind==='err'?6000:3500)}
+let modalCb=null;
+function modal(title,body,foot,opt={}){
+  const m=document.getElementById('modal');
+  m.innerHTML=`<div class="scrim" data-a="scrim"><div class="modal ${opt.wide?'wide':''}" role="dialog" aria-modal="true" aria-label="${h(title)}"><header><h2>${h(title)}</h2><button class="btn ghost sm" data-a="close" aria-label="Close">${ic('x')}</button></header><form class="body" id="mf" onsubmit="return false">${body}</form>${foot?`<footer>${foot}</footer>`:''}</div></div>`;
+  const f=m.querySelector('input:not([type=hidden]):not([type=checkbox]):not([readonly]),select,textarea');if(f&&!opt.nofocus)setTimeout(()=>f.focus(),30);
+}
+function closeModal(){document.getElementById('modal').innerHTML='';modalCb=null}
+const isModalOpen=()=>!!document.getElementById('modal').firstChild;
+function fv(name){const f=document.getElementById('mf');if(!f)return '';const el=f.elements[name];if(!el)return '';if(el.type==='checkbox')return el.checked;return String(el.value??'').trim()}
+function fvAll(name){const f=document.getElementById('mf');return f?[...f.querySelectorAll(`input[name="${name}"]:checked`)].map(i=>i.value):[]}
+function confirmBox(title,text,okLabel,cb,danger=true){modal(title,`<p>${h(text)}</p>`,`<button class="btn sec" data-a="close">Cancel</button><button class="btn ${danger?'danger':''}" data-a="confirm-ok">${h(okLabel)}</button>`,{nofocus:true});modalCb=cb}
+const opt=(v,label,sel)=>`<option value="${h(v)}"${sel?' selected':''}>${h(label)}</option>`;
+const seg=(field,items,cur)=>`<div class="seg" role="group">${items.map(([v,l])=>`<button type="button" data-a="seg" data-f="${field}" data-v="${h(v)}" aria-pressed="${cur===v}">${h(l)}</button>`).join('')}</div>`;
+function dateBar(field,date){return `<div class="datebar"><button class="btn sec sm" data-a="date-step" data-f="${field}" data-v="-1" aria-label="Previous day">${ic('left')}</button><input type="date" value="${h(date)}" data-ch="date-pick" data-f="${field}" aria-label="Date"><button class="btn sec sm" data-a="date-step" data-f="${field}" data-v="1" aria-label="Next day">${ic('right')}</button>${date!==today()?`<button class="btn ghost sm" data-a="date-today" data-f="${field}">Today</button>`:''}<b class="small">${h(niceDate(date,{weekday:'long',day:'numeric',month:'long'}))}</b></div>`}
+function splitRows(txt){const lines=String(txt||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean);const tab=lines.some(l=>l.includes('\t'));return lines.map(l=>(tab?l.split('\t'):l.split(',')).map(x=>x.trim().replace(/^"|"$/g,'')))}
+const findClass=x=>classIds().find(c=>norm(cName(c))===norm(x)||c===slug(x));
+const findDay=x=>days().findIndex(d=>norm(x).slice(0,3)===norm(d));
+const findSubj=x=>x?subjectIds().find(s=>norm(sName(s))===norm(x)||(SUB(s).short&&norm(SUB(s).short)===norm(x))):undefined;
+const findTeacher=x=>{if(!x)return undefined;const u=cleanId(x);if(T(u))return u;return teacherIds().find(t=>norm(tName(t))===norm(x))};
+const findRoom=x=>x?roomIds().find(r=>norm(rName(r))===norm(x)):undefined;

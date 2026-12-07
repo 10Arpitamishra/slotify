@@ -1,0 +1,226 @@
+'use strict';
+/* =========================================================
+   Slotify — sign-in screens, routing, actions, start-up
+   ========================================================= */
+let STATUS=null;
+function loadingScreen(){return `<div class="center"><div class="col g3" style="align-items:center"><div class="spinner"></div><p class="muted">Loading your school…</p></div></div>`}
+function loginScreen(){
+  const school=STATUS?.school||'';
+  return `<div class="login"><div class="card col g4"><div class="row"><div class="logo">S</div><div><h1>Slotify</h1><div class="muted small">${school?h(school):'School timetable'}</div></div></div>
+  ${CFG.url&&!/YOUR-/.test(CFG.url)?'':`<div class="banner red">${ic('alert')}<div>This copy isn't connected to a database yet. Fill in <b>config.js</b> — see the README.</div></div>`}
+  ${STATUS?.needs_admin?`<div class="banner amber">${ic('info')}<div><b>New school?</b> Create the first admin account with the setup code from Supabase.<div style="margin-top:6px"><button class="btn sm" data-a="go-first">Set up my school</button></div></div></div>`:''}
+  <form class="col g3" id="lf" onsubmit="return false">
+   <label class="f">School ID<input type="text" name="id" maxlength="40" autocomplete="username" autocapitalize="characters" placeholder="e.g. STU-2026-0451" required></label>
+   <label class="f">PIN<input type="password" name="pin" maxlength="64" autocomplete="current-password" inputmode="numeric" required></label>
+   <button class="btn" data-a="login" type="submit">Sign in</button>
+  </form>
+  <div class="idhint"><b>STU-…</b><span>Students — your periods, calendar and notices</span><b>TCH-…</b><span>Teachers — your day, cover duties and leave</span><b>ADM-…</b><span>School office — the full timetable</span></div>
+  <p class="muted xs">Forgot your PIN? Ask the school office for a new one.</p></div></div>`;
+}
+function firstAdminScreen(){
+  return `<div class="login"><div class="card col g4"><div class="row"><div class="logo">S</div><h1>Set up your school</h1></div>
+  <p class="small">Create the first admin account. You need the <b>setup code</b> shown at the end of the Supabase SQL script.</p>
+  <form class="col g3" id="lf" onsubmit="return false">
+   <label class="f">Setup code<input type="text" name="code" maxlength="20" autocapitalize="characters" autocomplete="off"></label>
+   <div class="fgrid"><label class="f">Your School ID<input type="text" name="id" maxlength="40" value="ADM-0001" autocapitalize="characters"></label><label class="f">Your name<input type="text" name="name" maxlength="80" autocomplete="name"></label></div>
+   <div class="fgrid"><label class="f">Choose a PIN<span class="hint">At least 6 characters</span><input type="password" name="pin" autocomplete="new-password"></label><label class="f">PIN again<input type="password" name="pin2" autocomplete="new-password"></label></div>
+   <button class="btn" data-a="first-admin" type="submit">Create admin and sign in</button>
+  </form><button class="btn ghost sm" data-a="go-login">Back to sign in</button></div></div>`;
+}
+function newPinScreen(){
+  const min=S.me?.role==='student'?4:6;
+  return `<div class="login"><div class="card col g4"><div class="row"><div class="logo">S</div><h1>Choose your own PIN</h1></div>
+  <p class="small">Welcome, <b>${h(S.me?.name||'')}</b>. Replace the PIN from your slip with one only you know.</p>
+  <form class="col g3" id="lf" onsubmit="return false">
+   ${S.lastPin?'':'<label class="f">PIN from your slip<input type="password" name="old" autocomplete="current-password"></label>'}
+   <label class="f">New PIN<span class="hint">At least ${min} characters. Don't use your birthday.</span><input type="password" name="new1" autocomplete="new-password"></label>
+   <label class="f">New PIN again<input type="password" name="new2" autocomplete="new-password"></label>
+   <button class="btn" data-a="newpin" type="submit">Save and continue</button>
+  </form><button class="btn ghost sm" data-a="signout">Sign out</button></div></div>`;
+}
+function lf(name){const f=document.getElementById('lf');return f&&f.elements[name]?String(f.elements[name].value||'').trim():''}
+
+/* ---------- render ---------- */
+let rq=false;
+function render(){if(rq)return;rq=true;requestAnimationFrame(()=>{rq=false;draw()})}
+function draw(){
+  const app=document.getElementById('app');let html;const sc=S.ui.screen;
+  if(sc==='boot')html=loadingScreen();
+  else if(sc==='login')html=loginScreen();
+  else if(sc==='first')html=firstAdminScreen();
+  else if(sc==='newpin'||(S.me?.must_change&&S.loaded))html=newPinScreen();
+  else if(!S.loaded)html=loadingScreen();
+  else{
+    const role=S.ui.as?S.d.people[S.ui.as]?.role:S.me.role;
+    const id=S.ui.as||S.me.id;
+    if(role==='admin'){const tab=ATABS.some(t=>t[0]===S.ui.tab)?S.ui.tab:'today';S.ui.tab=tab;
+      html=adminShell({today:aToday,timetable:aTimetable,cover:aCover,calendar:aCalendar,requests:aRequests,notices:aNotices,people:aPeople,setup:aSetup}[tab]())}
+    else if(role==='teacher'){const tab=TTABS.some(t=>t[0]===S.ui.tab)?S.ui.tab:'day';S.ui.tab=tab;
+      html=phoneShell(tName(id),id,TTABS,{day:()=>tDay(id),week:()=>tWeek(id),leave:()=>tLeave(id),cal:()=>`<h1>Calendar</h1>${calList(false)}`,notices:()=>`<h1>Notices</h1>${noticeList(false)}`}[tab]())}
+    else{const tab=STABS.some(t=>t[0]===S.ui.tab)?S.ui.tab:'periods';S.ui.tab=tab;
+      const cid=S.ui.as?S.d.people[S.ui.as]?.class_id:S.me.class_id;const nm=S.ui.as?S.d.people[S.ui.as]?.name:S.me.name;
+      html=phoneShell(nm||id,cid?cName(cid):id,STABS,{periods:()=>sPeriods(cid),cal:()=>`<h1>Calendar</h1>${calList(false)}`,notices:()=>`<h1>Notices</h1>${noticeList(false)}`}[tab]())}
+  }
+  const y=window.scrollY;app.innerHTML=html;if(Math.abs(window.scrollY-y)>2)window.scrollTo(0,y);
+  document.title=(S.d.schoolName?S.d.schoolName+' · ':'')+'Slotify';
+}
+
+/* ---------- actions ---------- */
+const busyBtn=async(el,fn)=>{if(el){el.disabled=true}try{return await fn()}finally{if(el&&el.isConnected)el.disabled=false}};
+const A={
+  close:closeModal,scrim:closeModal,
+  'confirm-ok':async()=>{const cb=modalCb;closeModal();if(cb)await cb()},
+  tab:d=>{S.ui.tab=d.k;window.scrollTo(0,0);render()},
+  seg:d=>{S.ui[d.f]=d.v;render()},
+  'date-step':d=>{S.ui[d.f]=addDays(S.ui[d.f],+d.v);render()},
+  'date-today':d=>{S.ui[d.f]=today();render()},
+  account:accountOpen,
+  signout:()=>{closeModal();signOut(false)},
+  install:async()=>{const e=S.installEvt;if(!e)return;S.installEvt=null;closeModal();e.prompt()},
+  'go-first':()=>{S.ui.screen='first';render()},
+  'go-login':()=>{S.ui.screen='login';render()},
+  login:(d,el)=>busyBtn(el,async()=>{const id=cleanId(lf('id')),pin=lf('pin');if(!id||!pin){toast('Type your School ID and PIN.','err');return}
+    try{const r=await rpc('slotify_login',{p_id:id,p_pin:pin});if(r.error){toast(ERR[r.error]||errMsg({}),'err');return}startSession(r,pin)}catch(e){toast(errMsg(e),'err')}}),
+  'first-admin':(d,el)=>busyBtn(el,async()=>{const pin=lf('pin');if(pin!==lf('pin2')){toast("The two PINs don't match.",'err');return}
+    try{const r=await rpc('slotify_create_first_admin',{p_code:lf('code'),p_id:cleanId(lf('id')),p_name:lf('name'),p_pin:pin});if(r?.error){toast(ERR[r.error]||errMsg({}),'err');return}startSession(r,pin);toast('Your school is ready. Start with School setup.')}catch(e){toast(errMsg(e),'err')}}),
+  newpin:(d,el)=>busyBtn(el,async()=>{const n1=lf('new1');if(n1!==lf('new2')){toast("The two PINs don't match.",'err');return}
+    if(S.lastPin&&n1===S.lastPin){toast('Choose a PIN different from the one on your slip.','err');return}
+    try{await rpc('slotify_change_pin',{p_token:S.token,p_old:S.lastPin||lf('old'),p_new:n1});S.lastPin=null;S.me.must_change=false;S.ui.screen='app';toast('PIN saved. Keep it secret.');await refreshFresh()}catch(e){if(e.code==='signed_out')signOut(true);else toast(errMsg(e),'err')}}),
+  'pin-change':async()=>{const n1=fv('new1');if(n1!==fv('new2')){toast("The two new PINs don't match.",'err');return}
+    try{await rpc('slotify_change_pin',{p_token:S.token,p_old:fv('old'),p_new:n1});closeModal();toast('PIN changed. You stay signed in here; other devices are signed out.')}catch(e){toast(errMsg(e),'err')}},
+  /* timetable */
+  goissue:d=>{S.ui.view='class';S.ui.src='draft';S.ui.cls=d.c;render();openCell(d.c,d.k)},
+  cell:d=>openCell(S.ui.cls,d.k),
+  'cell-save':async()=>{const e=S.cellEdit;const v={s:fv('s'),t:fv('t'),r:fv('r')};const dbl=fv('dbl');closeModal();
+    const val=(v.s||v.t)?v:null;const patch={[e.k]:val};if(dbl){const [di,p]=e.k.split('-');patch[di+'-'+(+p+1)]=val}
+    if(await saveCells(e.cid,patch))toast('Saved to draft.')},
+  'cell-clear':async()=>{const e=S.cellEdit;closeModal();await saveCells(e.cid,{[e.k]:null})},
+  'pub-open':pubOpen,'pub-go':(d,el)=>pubGo(el),'ver-open':verOpen,
+  'ver-restore':async d=>{closeModal();if((await call('slotify_restore',{p_version:+d.v})).ok)toast(`Version ${d.v} copied into the draft. Check it, then publish.`)},
+  'imp-open':()=>impOpen(),
+  'imp-check':()=>{S.imp=impParse(fv('txt'));impOpen(S.imp)},
+  'imp-apply':async()=>{const r=S.imp;if(!r)return;closeModal();let ok=true;for(const cid in r.cells)ok=(await saveCells(cid,r.cells[cid]))&&ok;if(ok)toast(`${plural(r.okRows,'period')} put into the draft. Check, then publish.`)},
+  /* cover */
+  'away-open':awayOpen,
+  'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=fv('part'),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
+    const ds=schoolDaysBetween(from,to);if(!ds.length){toast('No school days in those dates.','err');return}closeModal();
+    if((await call('slotify_set_absences',{p_teacher:tid,p_dates:ds,p_part:part,p_why:why})).ok)toast(`${tName(tid)} marked away for ${plural(ds.length,'day')}.`)},
+  'away-del':d=>{const a=S.d.absences[d.k];if(!a)return;confirmBox('Remove this absence?',`${tName(a.tid)} will no longer be marked away on ${niceDate(a.date)}. Covers already given for them that day are removed too.`,'Remove',()=>call('slotify_delete_absence',{p_id:d.k}))},
+  'cover-auto':async()=>{const date=S.ui.date;const cn=coverNeeds(date);const rows=[];
+    for(const x of cn.list.sort((a,b)=>a.p-b.p)){if(x.out||x.cover||x.info.pending)continue;const c=candidates(date,x.cid,x.p,x.s)[0];
+      const row={date,cid:x.cid,p:x.p,absent:x.tid,sub:c?c.tid:'',self:!c,subj:x.s||'',r:x.r||''};S.d.covers[x.id]=row;rows.push(row)}
+    render();if(rows.length&&(await call('slotify_set_covers',{p_rows:rows})).ok)toast(`Filled ${plural(rows.length,'period')}. Change any you like.`)},
+  /* calendar */
+  'ev-edit':d=>evOpen(d.k),
+  'ev-save':async()=>{const title=fv('title'),from=fv('from');let to=fv('to');if(!title||!from){toast('Add a name and a start date.','err');return}if(to&&to<from)to=from;
+    const kind=fv('kind');const p={id:fv('id'),title,kind,from,to,classes:fvAll('cls'),teachers:kind==='duty'?fvAll('tch'):[],note:fv('note')};closeModal();
+    if((await call('slotify_save_event',{p})).ok)toast('Calendar saved.')},
+  'ev-del':()=>{const id=fv('id');confirmBox('Delete this entry?',"It will be removed from everyone's calendar.",'Delete',()=>call('slotify_delete_event',{p_id:id}))},
+  /* requests */
+  'req-approve':async d=>{const r=S.d.requests.find(x=>x.id===d.r);if(!r)return;const ds=schoolDaysBetween(r.from,r.to);
+    if((await call('slotify_decide',{p_id:r.id,p_status:'approved',p_reply:'',p_dates:ds})).ok)toast(`Approved. ${tName(r.tid)} is marked away${ds.length?'':' (no school days in range)'} — plan cover next.`)},
+  'req-decline':d=>modal('Decline request',`<label class="f">Message to the teacher (optional)<input type="text" name="reply" maxlength="200" placeholder="e.g. Unit test that day — please come"></label>`,`<button class="btn sec" data-a="close">Cancel</button><button class="btn danger" data-a="req-decline-go" data-r="${h(d.r)}">Decline</button>`),
+  'req-decline-go':async d=>{const reply=fv('reply');closeModal();await call('slotify_decide',{p_id:d.r,p_status:'declined',p_reply:reply,p_dates:[]})},
+  'req-resolve':d=>call('slotify_decide',{p_id:d.r,p_status:'resolved',p_reply:'',p_dates:[]}),
+  /* notices */
+  'notice-new':()=>modal('New notice',`<label class="f">Title<input type="text" name="title" maxlength="80" placeholder="e.g. Staff meeting at 3:30 today"></label><label class="f">Message (optional)<textarea class="prose" name="body" maxlength="1500"></textarea></label><div class="fgrid"><label class="f">Who sees it<select name="aud">${Object.entries(AUD).map(([k,l])=>opt(k,l)).join('')}</select></label></div><label class="check"><input type="checkbox" name="pin"> Pin to the top</label>`,`<button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="notice-save">${ic('send')}Post</button>`),
+  'notice-save':async()=>{const title=fv('title');if(!title){toast('Add a title.','err');return}const p={title,body:fv('body'),audience:fv('aud'),pin:!!fv('pin')};closeModal();if((await call('slotify_post_notice',{p})).ok)toast('Posted.')},
+  'notice-del':d=>confirmBox('Delete this notice?','It disappears from every phone.','Delete',()=>call('slotify_delete_notice',{p_id:d.k})),
+  /* people */
+  ptab:d=>{S.ui.ptab=d.k;render()},
+  'person-edit':d=>personOpen(d.k),
+  'person-save':async()=>{const role=fv('role');const old=fv('old');const id=old||cleanId(fv('id'));const name=fv('name');
+    if(!idOk(id)){toast(ERR.bad_id,'err');return}if(!name){toast('Add a name.','err');return}if(!old&&S.d.people[id]){toast('That School ID is already used.','err');return}
+    const row={id,role,name,class_id:role==='student'?fv('class_id'):'',subjects:role==='teacher'?fvAll('subs'):[],maxPerDay:role==='teacher'?(+fv('max')||0):0,active:old?!!fv('active'):true};
+    closeModal();const r=await call('slotify_import',{p_kind:'people',p_rows:[row]});if(!r.ok)return;
+    if(r.data&&r.data.length)pinSlips(r.data);else toast('Saved.')},
+  'person-del':()=>{const id=fv('old');confirmBox('Delete this person?',`${S.d.people[id]?.name||id} will no longer be able to sign in, and their account is removed. To keep their history, untick "Can sign in" instead.`,'Delete',()=>call('slotify_delete_person',{p_id:id}))},
+  'pin-reset':d=>{const p=S.d.people[d.k];confirmBox('Make a new PIN?',`${p?.name||d.k}'s old PIN stops working at once, and they are signed out everywhere. You'll see the new PIN to hand over.`,'Make new PIN',async()=>{
+    try{const pin=await rpc('slotify_reset_pin',{p_token:S.token,p_id:d.k});await refreshFresh();pinSlips([{id:d.k,name:p?.name||'',class_id:p?.class_id||'',pin}])}catch(e){toast(errMsg(e),'err')}},false)},
+  'people-paste':peoplePasteOpen,
+  'people-import':async()=>{const role=S.ui.ptab;const rows=splitRows(fv('txt')).filter((r,i)=>!(i===0&&/^(school ?id|id)\b/i.test(r[0])));
+    const out=[],bad=[],newSubs={};let nc=Object.keys(S.d.subjects).length;
+    for(const r of rows){const id=cleanId(r[0]);if(!idOk(id)||!r[1]){bad.push(r.join(', '));continue}
+      const row={id,role,name:r[1],class_id:'',subjects:[],maxPerDay:0,active:true};
+      if(role==='student'){row.class_id=findClass(r[2])||'';if(r[2]&&!row.class_id)bad.push(`${id}: class "${r[2]}" not found — added without a class`)}
+      if(role==='teacher'){row.subjects=String(r[2]||'').split(/[;\/|]/).map(s=>s.trim()).filter(Boolean).map(nm=>{const f=findSubj(nm);if(f)return f;const sid=slug(nm);if(sid&&!newSubs[sid])newSubs[sid]={id:sid,name:nm,short:'',kind:'theory',c:nc++%10};return sid}).filter(Boolean);row.maxPerDay=+r[3]||0}
+      out.push(row)}
+    if(!out.length){toast('No rows could be read. Check the column order.','err');return}
+    closeModal();
+    if(Object.keys(newSubs).length&&!(await importChunks('subjects',Object.values(newSubs))).ok)return;
+    const res=await importChunks('people',out);
+    if(bad.length)toast(`${plural(bad.length,'row')} had a problem: ${bad.slice(0,2).join(' · ')}`,'err');
+    if(res.out.length)pinSlips(res.out);else if(res.ok)toast(`Updated ${plural(out.length,'person','people')}.`)},
+  'slips-print':()=>window.print(),
+  'slips-copy':async()=>{const t='School ID\tName\tFirst PIN\n'+(S.slips||[]).map(x=>`${x.id}\t${x.name}\t${x.pin}`).join('\n');try{await navigator.clipboard.writeText(t);toast('Copied. Paste into Excel.')}catch{toast("Couldn't copy — select the table and copy it instead.",'err')}},
+  'preview-as':d=>{S.ui.as=d.k;S.ui.tab=null;S.ui.tdate=today();window.scrollTo(0,0);render()},
+  'preview-exit':()=>{S.ui.as=null;S.ui.tab='people';render()},
+  /* setup */
+  'prof-open':profOpen,
+  'prof-save':async()=>{const pr={name:fv('name'),days:fvAll('days'),n:+fv('n')||8,start:fv('start')||'08:00',len:+fv('len')||40,brkAfter:+fv('brkAfter')||0,brkLen:+fv('brkLen')||0,lunchAfter:+fv('lunchAfter')||0,lunchLen:+fv('lunchLen')||0,sat:+fv('sat')||0};
+    if(!pr.name||!pr.days.length){toast('Add the school name and at least one day.','err');return}
+    const order=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];pr.days.sort((a,b)=>order.indexOf(a)-order.indexOf(b));
+    let t=toMin(pr.start);const ps=[],bs=[];for(let i=1;i<=pr.n;i++){ps.push({start:fmtMin(t),end:fmtMin(t+pr.len)});t+=pr.len;
+      if(i===pr.brkAfter&&pr.brkLen&&i<pr.n){bs.push({after:i,label:'Short break',start:fmtMin(t),end:fmtMin(t+pr.brkLen)});t+=pr.brkLen}
+      if(i===pr.lunchAfter&&pr.lunchLen&&i<pr.n){bs.push({after:i,label:'Lunch',lunch:true,start:fmtMin(t),end:fmtMin(t+pr.lunchLen)});t+=pr.lunchLen}}
+    const p={name:pr.name,days:pr.days,periods:ps,breaks:bs,lunchAfter:pr.lunchLen?pr.lunchAfter:0,satPeriods:pr.sat&&pr.sat<pr.n?pr.sat:0,noSportsAfterLunch:!!fv('noSports'),maxPerDay:+fv('maxPerDay')||0,maxInRow:+fv('maxInRow')||0,params:pr};
+    closeModal();if((await call('slotify_save_settings',{p})).ok)toast('School details saved.')},
+  'ent-edit':d=>entOpen(d.e,d.k),
+  'ent-save':async()=>{const e=fv('_e');let id=fv('_id');const name=fv('name');if(!name){toast('Add a name.','err');return}
+    if(!id){id=slug(name);if(!id){toast('Use letters or numbers in the name.','err');return}if(S.d[e][id]){toast('That name is already in the list.','err');return}}
+    let p;if(e==='subjects')p={name,short:fv('short'),kind:fv('kind'),c:SUB(id)?.c??(Object.keys(S.d.subjects).length%10)};
+    if(e==='classes')p={name,strength:+fv('strength')||0,ct:fv('ct')};
+    if(e==='rooms')p={name,type:fv('type'),capacity:+fv('capacity')||0,shared:!!fv('shared')};
+    closeModal();if((await call('slotify_save_item',{p_kind:e,p_id:id,p})).ok)toast('Saved.')},
+  'ent-del':()=>{const e=fv('_e'),id=fv('_id');const warn={classes:'Its draft timetable is deleted too. Everyone keeps seeing the live one until you publish again.',subjects:'Periods with this subject will show the raw name.',rooms:'Periods booked in this room keep the booking.'}[e];
+    confirmBox('Delete?',warn,'Delete',()=>call('slotify_delete_item',{p_kind:e,p_id:id}))},
+  'ent-paste':d=>pasteOpen(d.e),
+  'paste-save':async()=>{const e=fv('_e');const rows=splitRows(fv('txt')).filter((r,i)=>!(i===0&&/^(subject|class|room)s?\b/i.test(r[0])));let nc=Object.keys(S.d.subjects).length;const out=[];
+    for(const r of rows){if(!r[0])continue;
+      if(e==='subjects'){const id=findSubj(r[0])||slug(r[0]);if(id)out.push({id,name:r[0],short:r[1]||'',kind:kindOf(r[2]||''),c:SUB(id)?.c??(nc++%10)})}
+      if(e==='classes'){const id=findClass(r[0])||slug(r[0]);if(id)out.push({id,name:r[0],strength:+r[1]||0,ct:findTeacher(r[2])||''})}
+      if(e==='rooms'){const id=findRoom(r[0])||slug(r[0]);const n=norm(r[1]);const type=n.startsWith('lab')?'lab':(n.startsWith('ground')||n.startsWith('court')||n.startsWith('field'))?'ground':n.startsWith('hall')?'hall':n.startsWith('class')?'class':'other';if(id)out.push({id,name:r[0],type,capacity:+r[2]||0,shared:type==='ground'||type==='hall'})}}
+    if(!out.length){toast('No rows could be read. Check the column order.','err');return}
+    closeModal();if((await importChunks(e,out)).ok)toast(`Added ${plural(out.length,'row')}.`)},
+  backup:()=>{download(`slotify-backup-${today()}.json`,JSON.stringify({exported:new Date().toISOString(),school:S.d.schoolName,data:S.d},null,1),'application/json');toast('Backup downloaded.')},
+  csv:()=>{const rows=[['Class','Day','Period','Start','Subject','Teacher ID','Teacher','Room']];
+    for(const cid of classIds()){const cells=cellsOf('live',cid);for(let di=0;di<days().length;di++)for(let p=1;p<=nPeriods(di);p++){const c=cells[di+'-'+p];if(c&&(c.s||c.t))rows.push([cName(cid),days()[di],p,periods()[p-1]?.start||'',sName(c.s),c.t,tName(c.t),rName(c.r)])}}
+    download(`slotify-timetable-${today()}.csv`,rows.map(r=>r.map(x=>`"${String(x??'').replace(/"/g,'""')}"`).join(',')).join('\n'),'text/csv')},
+  /* teacher */
+  'req-new':d=>{if(S.ui.as){toast('This is a preview — teachers send this from their own phone.');return}reqOpen(d.t)},
+  'req-save':async()=>{const type=fv('type');const p={type,from:fv('from')||today(),to:fv('to')||'',part:fv('part')||'full',reason:fv('reason')};
+    if(p.to&&p.to<p.from)p.to=p.from;if(type==='problem'&&!p.reason){toast('Say what the problem is.','err');return}
+    closeModal();if((await call('slotify_send_request',{p})).ok)toast('Sent to the office.')},
+  'note-open':d=>{if(S.ui.as){toast('This is a preview — teachers add notes from their own phone.');return}noteOpen(d.c,+d.p)},
+  'note-save':async()=>{const text=fv('text'),cid=fv('cid'),p=+fv('p');closeModal();if((await call('slotify_save_note',{p_date:S.ui.tdate,p_class:cid,p_period:p,p_text:text})).ok)toast(text?'Note saved.':'Note removed.')},
+};
+const CH={
+  cls:v=>{S.ui.cls=v;render()},tch:v=>{S.ui.tch=v;render()},freeday:v=>{S.ui.freeDay=+v;render()},
+  'date-pick':(v,d)=>{if(v){S.ui[d.f]=v;render()}},
+  'cell-re':()=>{const e=S.cellEdit;openCell(e.cid,e.k,{s:fv('s'),t:fv('t'),r:fv('r')})},
+  cover:async(v,d)=>{const id=d.id;const x=coverNeeds(S.ui.date).list.find(y=>y.id===id);if(!x)return;
+    const row={date:S.ui.date,cid:x.cid,p:x.p,absent:x.tid,sub:v==='self'?'':v,self:v==='self',subj:x.s||'',r:x.r||''};
+    if(v)S.d.covers[id]=row;else delete S.d.covers[id];render();
+    if((await call('slotify_set_covers',{p_rows:[row]})).ok&&v)toast(v==='self'?'Marked as self-study.':`${tName(v)} will see this on their phone.`)},
+};
+document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el)return;const a=el.dataset.a;if(a==='scrim'&&e.target!==el)return;const fn=A[a];if(!fn)return;e.preventDefault();
+  Promise.resolve(fn(el.dataset,el)).catch(err=>{console.error(err);toast('Something went wrong. Please try again.','err')})});
+document.addEventListener('change',e=>{const el=e.target.closest('[data-ch]');if(!el)return;const fn=CH[el.dataset.ch];if(fn)Promise.resolve(fn(el.value,el.dataset,el)).catch(err=>console.error(err))});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isModalOpen())closeModal()});
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();S.installEvt=e});
+window.addEventListener('afterprint',()=>{document.getElementById('print').innerHTML=''});
+
+/* ---------- start ---------- */
+async function boot(){
+  const ses=lsGet('slotify:session');
+  if(ses&&ses.token){
+    S.token=ses.token;S.me={id:ses.id,role:ses.role,name:ses.name};
+    const c=lsGet('slotify:cache:'+ses.id);if(c&&c.j){try{ingest(c.j);S.loaded=true;S.savedAt=c.at}catch{}}
+    S.ui.screen='app';render();refresh();
+  }else{
+    S.ui.screen='login';render();
+    try{STATUS=await rpc('slotify_status',{});render()}catch(e){if(e.code!=='no_config')toast(errMsg(e),'err')}
+  }
+  if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+boot();
