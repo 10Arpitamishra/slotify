@@ -30,6 +30,7 @@ function setupSteps(){const any=classIds().some(cid=>Object.keys(cellsOf('draft'
 function aToday(){
   const date=today();const steps=setupSteps();const done=steps.filter(s=>s.done).length;
   let o=`<div class="top"><div><p class="muted small">${h(niceDate(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'}))}</p><h1>${h(S.d.schoolName||'Welcome to Slotify')}</h1></div></div>`;
+  if(!S.me.has_recovery)o+=`<div class="banner amber">${ic('key')}<div><b>Make a backup code.</b> If you forget your School ID or PIN, it is the quick way back in. <div style="margin-top:6px"><button class="btn sm" data-a="backup-make">Make my backup code</button></div></div></div>`;
   if(done<steps.length)o+=`<section class="card col g3"><div><h2>Get your school ready</h2><p class="muted small">${done} of ${steps.length} done. Do these once at the start of the year.</p></div><div class="prog"><i style="width:${Math.round(done/steps.length*100)}%"></i></div><div class="steps">${steps.map((s,i)=>`<div class="step ${s.done?'done':''}"><span class="n">${s.done?ic('check','s'):i+1}</span><div class="grow"><b>${s.t}</b><div class="muted xs">${s.d}</div></div>${s.done?'':`<button class="btn sec sm" data-a="tab" data-k="${s.go}">Start</button>`}</div>`).join('')}</div></section>`;
   if(!P())return o;
   const di=dayIdx(date);const cn=coverNeeds(date);const reqs=S.d.requests.filter(r=>r.status==='pending');const ev=eventsOn(date);const chg=changedClasses();const m=S.d.meta||{};
@@ -231,7 +232,7 @@ function aNotices(){return `<div class="top"><div><h1>Notices</h1><p class="mute
 
 /* ----- people & PINs ----- */
 const ROLEL={teacher:'Teachers',student:'Students',admin:'Admins'};
-function aPeople(){const role=S.ui.ptab;const ids=people(role);
+function aPeople(){const role=S.ui.ptab;const q=norm(S.ui.pq||'');const ids=people(role).filter(id=>!q||norm(id).includes(q)||norm(S.d.people[id].name).includes(q));
   const loc=p=>p.locked?'<span class="badge red">Locked</span>':p.last_login?`<span class="badge green">Signed in</span>`:'<span class="badge grey">Not yet</span>';
   let rows='';
   for(const id of ids){const p=S.d.people[id];
@@ -241,8 +242,9 @@ function aPeople(){const role=S.ui.ptab;const ids=people(role);
   return `<div class="top"><div><h1>People & PINs</h1><p class="muted small">Everyone signs in with their School ID and a PIN. Slotify makes a 6-digit PIN for each new person — print the slips and hand them out. On first sign-in, each person picks their own PIN.</p></div></div>
   <div class="row wrap between"><div class="tabsline">${Object.entries(ROLEL).map(([k,l])=>`<button class="chip ${role===k?'on':''}" data-a="ptab" data-k="${k}">${l} (${people(k).length})</button>`).join('')}</div>
   <div class="row wrap"><button class="btn sec" data-a="people-paste">${ic('paste')}Paste from Excel</button><button class="btn" data-a="person-edit">${ic('plus')}Add ${role==='student'?'student':role==='teacher'?'teacher':'admin'}</button></div></div>
+  <label class="row small b" style="max-width:420px">Find <input type="text" id="pq" value="${h(S.ui.pq||'')}" placeholder="Name or School ID — e.g. someone who forgot their ID" autocomplete="off"></label>
   ${role==='student'&&!classIds().length?`<div class="banner amber">${ic('alert')}<div>Add classes under School setup first, so each student can be put in a class.</div></div>`:''}
-  ${ids.length?`<div class="card flat scroll"><table class="tbl"><thead><tr>${head.map(x=>`<th>${x}</th>`).join('')}<th></th></tr></thead><tbody>${rows}</tbody></table></div>`:`<div class="card"><div class="empty">${ic('users')}<p>No ${ROLEL[role].toLowerCase()} yet.</p></div></div>`}
+  ${ids.length?`<div class="card flat scroll"><table class="tbl"><thead><tr>${head.map(x=>`<th>${x}</th>`).join('')}<th></th></tr></thead><tbody>${rows}</tbody></table></div>`:`<div class="card"><div class="empty">${ic('users')}<p>${q?'Nobody matches that search.':`No ${ROLEL[role].toLowerCase()} yet.`}</p></div></div>`}
   <p class="muted xs">Forgot PIN or locked out? Press "New PIN" and give them the new slip. Their old PIN stops working at once.</p>`}
 function personOpen(id){const p=id?S.d.people[id]:{role:S.ui.ptab,subjects:[],active:true};if(id&&!p)return;const role=p.role;
   const hint={teacher:'TCH-0231',student:'STU-2026-0451',admin:'ADM-0002'}[role];

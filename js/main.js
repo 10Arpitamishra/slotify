@@ -15,8 +15,32 @@ function loginScreen(){
    <button class="btn" data-a="login" type="submit">Sign in</button>
   </form>
   <div class="idhint"><b>STU-…</b><span>Students — your periods, calendar and notices</span><b>TCH-…</b><span>Teachers — your day, cover duties and leave</span><b>ADM-…</b><span>School office — the full timetable</span></div>
-  <p class="muted xs">Forgot your PIN? Ask the school office for a new one.</p></div></div>`;
+  <button class="btn ghost sm" data-a="go-forgot">Forgot your School ID or PIN?</button></div></div>`;
 }
+function forgotScreen(){
+  return `<div class="login"><div class="card col g4"><div class="row"><div class="logo">S</div><h1>Forgot your School ID or PIN?</h1></div>
+  <section class="col g3"><h2>I have a backup code</h2><p class="small muted">The 16-letter code you saved from <b>My account → Backup code</b> (looks like <code>7E69-PLFD-SJMP-A64U</code>).</p>
+  <form class="col g3" id="lf" onsubmit="return false">
+   <label class="f">Backup code<input type="text" name="code" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+   <div class="fgrid"><label class="f">New PIN<input type="password" name="new1" autocomplete="new-password"></label><label class="f">New PIN again<input type="password" name="new2" autocomplete="new-password"></label></div>
+   <button class="btn" data-a="recover" type="submit">Show my School ID and sign in</button>
+  </form></section>
+  <section class="col"><h2>Teachers and students</h2><p class="small">Ask the school office. They can look up your School ID and give you a new PIN slip in a minute (<b>People &amp; PINs → New PIN</b>).</p></section>
+  <section class="col"><h2>School owner, last resort</h2><p class="small">If no admin can sign in, whoever runs the school's Supabase project can open <b>SQL Editor</b> and run:</p>
+   <p class="small"><code>select * from app.rescue_admins();</code> — shows every admin's School ID<br><code>select app.rescue_pin('ADM-0001');</code> — gives that admin a new PIN</p></section>
+  <button class="btn ghost sm" data-a="go-login">Back to sign in</button></div></div>`;
+}
+function backupShow(code,lead){
+  const url=location.origin+location.pathname;
+  document.getElementById('print').innerHTML=`<div class="slip"><div>${h(S.d.schoolName||'Slotify')} · Slotify backup code</div><b>${h(S.me.name)}</b><div>School ID: <b>${h(S.me.id)}</b></div><div>Website: ${h(url)}</div><div>Backup code: <span class="pin">${h(code)}</span></div><div style="font-size:12px">Forgot your ID or PIN? On the sign-in page press "Forgot your School ID or PIN?" and type this code. It works once.</div></div>`;
+  S.backupCode=code;
+  modal('Your backup code',`${lead||''}<div class="banner amber">${ic('alert')}<div><b>Write it down or print it now, and keep it somewhere safe</b> — not only on this phone. It is shown only once.</div></div>
+   <p class="pinbox" style="font-size:1.5rem;text-align:center;margin:6px 0">${h(code)}</p>
+   <dl class="kv"><dt>School ID</dt><dd>${h(S.me.id)}</dd><dt>Website</dt><dd>${h(url)}</dd></dl>
+   <p class="small">If you ever forget your School ID or PIN: on the sign-in page press <b>Forgot your School ID or PIN?</b>, type this code and choose a new PIN. Each code works once — afterwards, make a new one here.</p>`,
+   `<button class="btn sec" data-a="backup-copy">Copy</button><button class="btn sec" data-a="slips-print">${ic('print')}Print</button><button class="btn" data-a="close">I saved it</button>`,{nofocus:true});
+}
+async function makeBackup(lead){try{const code=await rpc('slotify_make_backup',{p_token:S.token});if(S.me)S.me.has_recovery=true;backupShow(code,lead);refreshFresh()}catch(e){toast(errMsg(e),'err')}}
 function firstAdminScreen(){
   return `<div class="login"><div class="card col g4"><div class="row"><div class="logo">S</div><h1>Set up your school</h1></div>
   <p class="small">Create the first admin account. You need the <b>setup code</b> shown at the end of the Supabase SQL script.</p>
@@ -48,6 +72,7 @@ function draw(){
   if(sc==='boot')html=loadingScreen();
   else if(sc==='login')html=loginScreen();
   else if(sc==='first')html=firstAdminScreen();
+  else if(sc==='forgot')html=forgotScreen();
   else if(sc==='newpin'||(S.me?.must_change&&S.loaded))html=newPinScreen();
   else if(!S.loaded)html=loadingScreen();
   else{
@@ -61,7 +86,9 @@ function draw(){
       const cid=S.ui.as?S.d.people[S.ui.as]?.class_id:S.me.class_id;const nm=S.ui.as?S.d.people[S.ui.as]?.name:S.me.name;
       html=phoneShell(nm||id,cid?cName(cid):id,STABS,{periods:()=>sPeriods(cid),cal:()=>`<h1>Calendar</h1>${calList(false)}`,notices:()=>`<h1>Notices</h1>${noticeList(false)}`}[tab]())}
   }
-  const y=window.scrollY;app.innerHTML=html;if(Math.abs(window.scrollY-y)>2)window.scrollTo(0,y);
+  const y=window.scrollY;const ae=document.activeElement;const fid=ae&&ae.id&&app.contains(ae)?ae.id:null;const sel=fid&&ae.selectionStart!=null?[ae.selectionStart,ae.selectionEnd]:null;
+  app.innerHTML=html;if(Math.abs(window.scrollY-y)>2)window.scrollTo(0,y);
+  if(fid){const el=document.getElementById(fid);if(el){el.focus();if(sel)try{el.setSelectionRange(sel[0],sel[1])}catch{}}}
   document.title=(S.d.schoolName?S.d.schoolName+' · ':'')+'Slotify';
 }
 
@@ -79,13 +106,23 @@ const A={
   install:async()=>{const e=S.installEvt;if(!e)return;S.installEvt=null;closeModal();e.prompt()},
   'go-first':()=>{S.ui.screen='first';render()},
   'go-login':()=>{S.ui.screen='login';render()},
+  'go-forgot':()=>{S.ui.screen='forgot';render()},
+  recover:(d,el)=>busyBtn(el,async()=>{const code=lf('code'),n1=lf('new1');if(!code){toast('Type your backup code.','err');return}if(n1!==lf('new2')){toast("The two PINs don't match.",'err');return}
+    try{const r=await rpc('slotify_recover',{p_code:code,p_new_pin:n1});
+      if(r.error){toast(r.error==='short_pin'?'The new PIN is too short (staff: at least 6, students: at least 4).':"That backup code isn't right, or it was already used.",'err');return}
+      startSession(r,null);
+      modal('Welcome back',`<p>Your School ID is</p><p class="pinbox" style="font-size:1.6rem">${h(r.id)}</p><p class="small">Your new PIN is saved. Your old backup code is now used up — make a new one and keep it safe.</p>`,`<button class="btn sec" data-a="close">Later</button><button class="btn" data-a="backup-make">Make a new backup code</button>`,{nofocus:true})}
+    catch(e){toast(errMsg(e),'err')}}),
+  'backup-make':()=>{closeModal();makeBackup()},
+  'backup-new':()=>{closeModal();confirmBox('Make a new backup code?','Your old backup code will stop working.','Make new code',()=>makeBackup(),false)},
+  'backup-copy':async()=>{try{await navigator.clipboard.writeText(`Slotify backup code for ${S.me.id}: ${S.backupCode}`);toast('Copied. Paste it somewhere safe.')}catch{toast("Couldn't copy — write it down instead.",'err')}},
   login:(d,el)=>busyBtn(el,async()=>{const id=cleanId(lf('id')),pin=lf('pin');if(!id||!pin){toast('Type your School ID and PIN.','err');return}
     try{const r=await rpc('slotify_login',{p_id:id,p_pin:pin});if(r.error){toast(ERR[r.error]||errMsg({}),'err');return}startSession(r,pin)}catch(e){toast(errMsg(e),'err')}}),
   'first-admin':(d,el)=>busyBtn(el,async()=>{const pin=lf('pin');if(pin!==lf('pin2')){toast("The two PINs don't match.",'err');return}
-    try{const r=await rpc('slotify_create_first_admin',{p_code:lf('code'),p_id:cleanId(lf('id')),p_name:lf('name'),p_pin:pin});if(r?.error){toast(ERR[r.error]||errMsg({}),'err');return}startSession(r,pin);toast('Your school is ready. Start with School setup.')}catch(e){toast(errMsg(e),'err')}}),
+    try{const r=await rpc('slotify_create_first_admin',{p_code:lf('code'),p_id:cleanId(lf('id')),p_name:lf('name'),p_pin:pin});if(r?.error){toast(ERR[r.error]||errMsg({}),'err');return}startSession(r,pin);makeBackup(`<p><b>Your school is ready.</b> One last thing: this backup code gets you back in if you ever forget your School ID or PIN.</p>`)}catch(e){toast(errMsg(e),'err')}}),
   newpin:(d,el)=>busyBtn(el,async()=>{const n1=lf('new1');if(n1!==lf('new2')){toast("The two PINs don't match.",'err');return}
     if(S.lastPin&&n1===S.lastPin){toast('Choose a PIN different from the one on your slip.','err');return}
-    try{await rpc('slotify_change_pin',{p_token:S.token,p_old:S.lastPin||lf('old'),p_new:n1});S.lastPin=null;S.me.must_change=false;S.ui.screen='app';toast('PIN saved. Keep it secret.');await refreshFresh()}catch(e){if(e.code==='signed_out')signOut(true);else toast(errMsg(e),'err')}}),
+    try{await rpc('slotify_change_pin',{p_token:S.token,p_old:S.lastPin||lf('old'),p_new:n1});S.lastPin=null;S.me.must_change=false;S.ui.screen='app';toast('PIN saved. Keep it secret.');await refreshFresh();if(S.me?.role!=='student'&&!S.me?.has_recovery)makeBackup(`<p>Save this backup code. It gets you back in if you forget your School ID or PIN.</p>`)}catch(e){if(e.code==='signed_out')signOut(true);else toast(errMsg(e),'err')}}),
   'pin-change':async()=>{const n1=fv('new1');if(n1!==fv('new2')){toast("The two new PINs don't match.",'err');return}
     try{await rpc('slotify_change_pin',{p_token:S.token,p_old:fv('old'),p_new:n1});closeModal();toast('PIN changed. You stay signed in here; other devices are signed out.')}catch(e){toast(errMsg(e),'err')}},
   /* timetable */
@@ -206,6 +243,7 @@ const CH={
 document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el)return;const a=el.dataset.a;if(a==='scrim'&&e.target!==el)return;const fn=A[a];if(!fn)return;e.preventDefault();
   Promise.resolve(fn(el.dataset,el)).catch(err=>{console.error(err);toast('Something went wrong. Please try again.','err')})});
 document.addEventListener('change',e=>{const el=e.target.closest('[data-ch]');if(!el)return;const fn=CH[el.dataset.ch];if(fn)Promise.resolve(fn(el.value,el.dataset,el)).catch(err=>console.error(err))});
+document.addEventListener('input',e=>{if(e.target.id==='pq'){S.ui.pq=e.target.value;render()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isModalOpen())closeModal()});
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();S.installEvt=e});
 window.addEventListener('afterprint',()=>{document.getElementById('print').innerHTML=''});

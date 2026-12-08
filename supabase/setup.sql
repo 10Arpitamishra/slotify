@@ -54,6 +54,9 @@ create table if not exists app.people(
   last_login timestamptz,
   created_at timestamptz not null default now()
 );
+alter table app.people add column if not exists recovery_hash text;
+create unique index if not exists people_recovery_idx on app.people(recovery_hash) where recovery_hash is not null;
+
 create table if not exists app.sessions(
   token_hash text primary key,
   person_id text not null references app.people(id) on delete cascade,
@@ -267,7 +270,7 @@ begin
   me := app.who(p_token);
   select * into s from app.settings where id = 1;
   res := jsonb_build_object(
-    'me', jsonb_build_object('id', me.id, 'role', me.role, 'name', me.name, 'class_id', me.class_id, 'must_change', me.must_change),
+    'me', jsonb_build_object('id', me.id, 'role', me.role, 'name', me.name, 'class_id', me.class_id, 'must_change', me.must_change, 'has_recovery', me.recovery_hash is not null),
     'stamp', s.stamp,
     'settings', to_jsonb(s) - 'setup_code',
     'meta', jsonb_build_object('version', s.live_version, 'at', s.published_at, 'note', s.publish_note,
@@ -598,6 +601,57 @@ begin
     on conflict (date, class_id, period) do update set text = excluded.text, teacher_id = excluded.teacher_id, created_at = now();
   end if;
   perform app.bump();
+end $$;
+
+-- ------------------------------------------------------------ backup codes (forgot School ID or PIN)
+create or replace function app.norm_code(c text) returns text
+language sql immutable as $$ select upper(regexp_replace(coalesce(c,''), '[^A-Za-z0-9]', '', 'g')) $$;
+
+-- makes a new one-time backup code for the signed-in person; the old one stops working
+create or replace function public.slotify_make_backup(p_token text) returns text
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; abc text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; b bytea := extensions.gen_random_bytes(16); c text := ''; i int;
+begin
+  me := app.who(p_token);
+  for i in 0..15 loop
+    c := c || substr(abc, (get_byte(b, i) % 32) + 1, 1);
+    if i in (3, 7, 11) then c := c || '-'; end if;
+  end loop;
+  update app.people set recovery_hash = app.hash(app.norm_code(c)) where id = me.id;
+  return c;
+end $$;
+
+-- use a backup code: tells you your School ID, sets a new PIN and signs you in. The code is used up.
+create or replace function public.slotify_recover(p_code text, p_new_pin text) returns jsonb
+language plpgsql security definer set search_path = app, extensions as $$
+declare r app.people;
+begin
+  if length(app.norm_code(p_code)) <> 16 then return jsonb_build_object('error', 'bad_code'); end if;
+  select * into r from app.people where recovery_hash = app.hash(app.norm_code(p_code)) and active;
+  if not found then perform pg_sleep(0.6); return jsonb_build_object('error', 'bad_code'); end if;
+  if length(coalesce(p_new_pin,'')) < (case when r.role = 'student' then 4 else 6 end) then return jsonb_build_object('error', 'short_pin'); end if;
+  update app.people set pin_hash = extensions.crypt(p_new_pin, extensions.gen_salt('bf', 8)), must_change = false,
+         failed = 0, locked_until = null, recovery_hash = null where id = r.id;
+  delete from app.sessions where person_id = r.id;
+  return public.slotify_login(r.id, p_new_pin);
+end $$;
+
+-- LAST RESORT, only for whoever can open the Supabase dashboard (SQL Editor). Not reachable from the website.
+--   select * from app.rescue_admins();          -- shows every admin's School ID
+--   select app.rescue_pin('ADM-0001');          -- gives that person a new PIN and unlocks them
+create or replace function app.rescue_admins() returns table(school_id text, name text, can_sign_in boolean, last_login timestamptz)
+language sql security definer set search_path = app as
+$$ select id, name, active, last_login from app.people where role = 'admin' order by id $$;
+
+create or replace function app.rescue_pin(p_id text) returns text
+language plpgsql security definer set search_path = app, extensions as $$
+declare v_pin text := app.new_pin();
+begin
+  update app.people set pin_hash = extensions.crypt(v_pin, extensions.gen_salt('bf', 8)), must_change = true,
+         failed = 0, locked_until = null, active = true where id = upper(trim(p_id));
+  if not found then raise exception 'No person with School ID %', p_id; end if;
+  delete from app.sessions where person_id = upper(trim(p_id));
+  return 'New PIN for ' || upper(trim(p_id)) || ': ' || v_pin || '  (they choose their own PIN after signing in)';
 end $$;
 
 -- ------------------------------------------------------------ permissions

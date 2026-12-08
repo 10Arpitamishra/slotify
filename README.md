@@ -22,6 +22,7 @@ It is free to run: the website is hosted on **GitHub Pages** and the data is kep
 - **Calendar.** Holidays, exams, trips, parent meetings and outside (government) duty. No cover is needed when a class is out, and teachers on duty count as away.
 - **Teachers** see cover duties, ask for leave, say "I can't come today", report a timetable problem, and leave class notes for a cover teacher.
 - **Students** see today's periods, the substitute teacher's name, the week, the calendar and notices.
+- **Backup codes** so you can get back in if you forget your School ID or PIN (see below).
 - **People & PINs.** Add staff and students (or paste from Excel). Slotify makes a 6-digit PIN for each and prints PIN slips. On first sign-in, each person chooses their own PIN. Forgot it? The office presses "New PIN".
 - **Works like an app on phones.** "Add to Home screen" — no Play Store needed. The last timetable stays available offline.
 - **Backup** button: download everything as a file.
@@ -56,6 +57,21 @@ It is free to run: the website is hosted on **GitHub Pages** and the data is kep
 ### 5. Fill in your school
 Follow the checklist on the **Today** screen:
 School setup → subjects, classes, rooms → **People & PINs** (teachers) → **Timetable** (paste or type) → **Publish** → **People & PINs** (students) → print and hand out **PIN slips**.
+
+---
+
+## Forgot your School ID or PIN?
+
+There are three ways back in, from easiest to last resort:
+
+1. **Backup code (everyone, recommended for admins).** In **My account → Backup code**, make a 16-letter code such as `7E69-PLFD-SJMP-A64U`, then print it or write it down and keep it somewhere safe. On the sign-in page, press **Forgot your School ID or PIN?** and type the code: Slotify shows your School ID and lets you choose a new PIN. Each code works once; afterwards, make a new one. Admins are asked to make one when they first set up.
+2. **The school office (teachers and students).** In **People & PINs**, the office can search by name to find someone's School ID, and press **New PIN** to print a new slip.
+3. **Last resort — the Supabase owner.** If no admin can sign in at all, whoever can open the school's Supabase project goes to **SQL Editor** and runs:
+   ```sql
+   select * from app.rescue_admins();      -- shows every admin's School ID
+   select app.rescue_pin('ADM-0001');      -- gives that admin a new PIN (and unlocks them)
+   ```
+   These only work inside the Supabase dashboard, never from the website. So keep your Supabase login (or the GitHub account you used to sign in to Supabase) safe too.
 
 ---
 
