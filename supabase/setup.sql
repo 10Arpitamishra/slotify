@@ -76,6 +76,19 @@ create table if not exists app.requests(id uuid primary key default gen_random_u
 create table if not exists app.notices(id uuid primary key default gen_random_uuid(), title text not null, body text not null default '', audience text not null default 'all' check (audience in ('all','staff','students')), pinned boolean not null default false, created_by text, created_at timestamptz not null default now());
 create table if not exists app.notes(id uuid primary key default gen_random_uuid(), date date not null, class_id text not null, period int not null, teacher_id text not null, text text not null, created_at timestamptz not null default now(), unique (date, class_id, period));
 
+-- Added in the 2026-12 update. "add column if not exists" keeps all existing data.
+-- open: any teacher may take this subject (Revision, PT, Activity…), so no "doesn't usually teach" check.
+alter table app.subjects add column if not exists open boolean not null default false;
+-- roll: roll number from a register. slip_*/handed_*: PIN slip printing and hand-out tracking.
+alter table app.people add column if not exists roll text;
+alter table app.people add column if not exists slip_printed_at timestamptz;
+alter table app.people add column if not exists handed_out_at timestamptz;
+alter table app.people add column if not exists handed_out_by text;
+-- one row per "Upload photo or document" import (file names + fingerprints, never the files themselves)
+create table if not exists app.imports(id uuid primary key default gen_random_uuid(), at timestamptz not null default now(), by text,
+  kind text not null default 'people', files jsonb not null default '[]', detected int not null default 0, imported int not null default 0,
+  skipped int not null default 0, status text not null default 'done', summary jsonb not null default '{}');
+
 -- Lock every table: Row Level Security on, no policies, no grants.
 do $$ declare t text; begin
   for t in select tablename from pg_tables where schemaname = 'app' loop
@@ -152,9 +165,11 @@ begin
   if p_id !~ '^[a-z0-9-]{1,60}$' then raise exception 'bad_id'; end if;
   if coalesce(trim(p->>'name'), '') = '' then raise exception 'bad_name'; end if;
   if p_kind = 'subjects' then
-    insert into app.subjects(id, name, short, kind, color)
-    values (p_id, left(trim(p->>'name'),40), left(coalesce(p->>'short',''),8), coalesce(nullif(p->>'kind',''),'theory'), coalesce((p->>'c')::int, 0))
-    on conflict (id) do update set name = excluded.name, short = excluded.short, kind = excluded.kind, color = excluded.color;
+    insert into app.subjects(id, name, short, kind, color, open)
+    values (p_id, left(trim(p->>'name'),40), left(coalesce(p->>'short',''),8), coalesce(nullif(p->>'kind',''),'theory'), coalesce((p->>'c')::int, 0),
+            coalesce((p->>'open')::boolean, false))
+    on conflict (id) do update set name = excluded.name, short = excluded.short, kind = excluded.kind, color = excluded.color,
+      open = case when p ? 'open' then excluded.open else app.subjects.open end;
   elsif p_kind = 'classes' then
     insert into app.classes(id, name, strength, class_teacher)
     values (p_id, left(trim(p->>'name'),20), coalesce((p->>'strength')::int, 0), nullif(p->>'ct',''))
@@ -180,14 +195,15 @@ begin
     update app.people set role = p->>'role', name = left(trim(p->>'name'),80),
       class_id = nullif(p->>'class_id',''), subjects = app.txt_array(p->'subjects'),
       max_per_day = coalesce((p->>'maxPerDay')::int, 0),
-      active = coalesce((p->>'active')::boolean, active)
+      active = coalesce((p->>'active')::boolean, active),
+      roll = case when p ? 'roll' then nullif(left(trim(p->>'roll'),12),'') else roll end
      where id = v_id;
     return null;
   end if;
   v_pin := app.new_pin();
-  insert into app.people(id, role, name, class_id, subjects, max_per_day, pin_hash)
+  insert into app.people(id, role, name, class_id, subjects, max_per_day, pin_hash, roll)
   values (v_id, p->>'role', left(trim(p->>'name'),80), nullif(p->>'class_id',''), app.txt_array(p->'subjects'),
-          coalesce((p->>'maxPerDay')::int, 0), extensions.crypt(v_pin, extensions.gen_salt('bf', 6)));
+          coalesce((p->>'maxPerDay')::int, 0), extensions.crypt(v_pin, extensions.gen_salt('bf', 6)), nullif(left(trim(coalesce(p->>'roll','')),12),''));
   return v_pin;
 end $$;
 
@@ -275,7 +291,7 @@ begin
     'settings', to_jsonb(s) - 'setup_code',
     'meta', jsonb_build_object('version', s.live_version, 'at', s.published_at, 'note', s.publish_note,
               'by', (select name from app.people where id = s.published_by)),
-    'subjects', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'short',short,'kind',kind,'c',color)), '{}') from app.subjects),
+    'subjects', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'short',short,'kind',kind,'c',color,'open',open)), '{}') from app.subjects),
     'rooms', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'type',type,'capacity',capacity,'shared',shared)), '{}') from app.rooms),
     'classes', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'strength',strength,'ct',coalesce(class_teacher,''))), '{}') from app.classes),
     'teachers', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'subjects',to_jsonb(subjects),'maxPerDay',max_per_day)), '{}')
@@ -322,9 +338,14 @@ begin
   if me.role = 'admin' then
     res := res || jsonb_build_object(
       'draft', app.grid(false),
-      'people', (select coalesce(jsonb_object_agg(id, jsonb_build_object('role',role,'name',name,'class_id',coalesce(class_id,''),
-                   'subjects',to_jsonb(subjects),'maxPerDay',max_per_day,'active',active,'must_change',must_change,
-                   'last_login',last_login,'locked',coalesce(locked_until > now(), false))), '{}') from app.people),
+      'people', (select coalesce(jsonb_object_agg(x.id, jsonb_build_object('role',x.role,'name',x.name,'class_id',coalesce(x.class_id,''),
+                   'subjects',to_jsonb(x.subjects),'maxPerDay',x.max_per_day,'active',x.active,'must_change',x.must_change,
+                   'last_login',x.last_login,'locked',coalesce(x.locked_until > now(), false),'roll',coalesce(x.roll,''),
+                   'created',x.created_at,'printed',x.slip_printed_at,'handed',x.handed_out_at,'handed_by',coalesce(hb.name, x.handed_out_by))), '{}')
+                   from app.people x left join app.people hb on hb.id = x.handed_out_by),
+      'imports', (select coalesce(jsonb_agg(jsonb_build_object('id',i.id,'at',i.at,'by',coalesce(p.name,i.by),'kind',i.kind,'files',i.files,
+                   'detected',i.detected,'imported',i.imported,'skipped',i.skipped,'status',i.status) order by i.at desc), '[]')
+                   from (select * from app.imports order by at desc limit 50) i left join app.people p on p.id = i.by),
       'versions', (select coalesce(jsonb_agg(jsonb_build_object('version',v.version,'at',v.at,'note',v.note,'saved',v.snapshot is not null,
                      'by',coalesce(p.name, v.by)) order by v.version desc), '[]')
                      from (select * from app.versions order by version desc limit 30) v left join app.people p on p.id = v.by));
@@ -400,10 +421,13 @@ language plpgsql security definer set search_path = app, extensions as $$
 declare v_pin text := app.new_pin();
 begin
   perform app.admin(p_token);
-  update app.people set pin_hash = extensions.crypt(v_pin, extensions.gen_salt('bf', 6)), must_change = true, failed = 0, locked_until = null
+  -- a new slip has to be handed over again, so the hand-out mark is cleared
+  update app.people set pin_hash = extensions.crypt(v_pin, extensions.gen_salt('bf', 6)), must_change = true, failed = 0, locked_until = null,
+         slip_printed_at = null, handed_out_at = null, handed_out_by = null
    where id = upper(p_id);
   if not found then raise exception 'not_found'; end if;
   delete from app.sessions where person_id = upper(p_id);
+  perform app.bump();
   return v_pin;
 end $$;
 
@@ -439,13 +463,56 @@ begin
   perform app.bump();
 end $$;
 
+-- Problems that must be fixed before a timetable can go live. Same rules as the
+-- red "Must fix" checks on the website, so nobody can publish around them.
+create or replace function app.blocking_problems() returns text[]
+language sql stable security definer set search_path = app as $$
+  with s as (select days, jsonb_array_length(periods) as np, sat_periods from app.settings where id = 1),
+  cells as (
+    select d.* from app.slots_draft d, s
+     where d.class_id in (select id from app.classes)
+       and d.day >= 0 and d.day < cardinality(s.days)
+       and d.period >= 1
+       and d.period <= case when s.sat_periods > 0 and s.days[d.day + 1] = 'Sat' then least(s.sat_periods, s.np) else s.np end),
+  lbl as (select c.*, coalesce(k.name, c.class_id) as cname, (select days[c.day + 1] from s) || ' P' || c.period as slot
+            from cells c left join app.classes k on k.id = c.class_id)
+  select coalesce(array_agg(msg order by msg), '{}') from (
+    select coalesce(p.name, x.teacher_id) || ' is in ' || string_agg(x.cname, ' and ' order by x.cname) || ' at the same time (' || min(x.slot) || ')' as msg
+      from lbl x left join app.people p on p.id = x.teacher_id
+     where x.teacher_id is not null
+     group by x.teacher_id, p.name, x.day, x.period having count(*) > 1
+    union all
+    select r.name || ' is booked by ' || string_agg(x.cname, ' and ' order by x.cname) || ' at the same time (' || min(x.slot) || ')'
+      from lbl x join app.rooms r on r.id = x.room_id
+     where not r.shared
+     group by r.id, r.name, x.day, x.period having count(*) > 1
+    union all
+    select x.cname || ' ' || x.slot || ': ' || coalesce(sb.name, x.subject_id) || ' has no teacher'
+      from lbl x left join app.subjects sb on sb.id = x.subject_id
+     where x.subject_id is not null and x.teacher_id is null
+    union all
+    select x.cname || ' ' || x.slot || ': teacher ' || x.teacher_id || ' is not an active teacher'
+      from lbl x
+     where x.teacher_id is not null
+       and not exists (select 1 from app.people p where p.id = x.teacher_id and p.role = 'teacher' and p.active)
+  ) m
+$$;
+
+-- Supabase's API refuses DELETE/UPDATE without a WHERE clause (pg-safeupdate),
+-- even inside functions. That is why publishing used to fail with an unexplained
+-- error. Every full-table delete below says "where true" on purpose.
 create or replace function public.slotify_publish(p_token text, p_note text) returns int
 language plpgsql security definer set search_path = app, extensions as $$
-declare me app.people; v int;
+declare me app.people; v int; probs text[];
 begin
   me := app.admin(p_token);
   select live_version + 1 into v from app.settings where id = 1 for update;
-  delete from app.slots_live;
+  probs := app.blocking_problems();
+  if cardinality(probs) > 0 then
+    raise exception 'clashes' using detail = array_to_string(probs[1:12], E'\n'), hint = cardinality(probs)::text;
+  end if;
+  -- one transaction: if anything below fails, the old live timetable stays exactly as it was
+  delete from app.slots_live where true;
   insert into app.slots_live select * from app.slots_draft where class_id in (select id from app.classes);
   insert into app.versions(version, at, by, note, snapshot) values (v, now(), me.id, left(coalesce(p_note,''),140), app.grid(false));
   update app.versions set snapshot = null where version <= v - 40;
@@ -461,7 +528,7 @@ begin
   perform app.admin(p_token);
   select snapshot into snap from app.versions where version = p_version;
   if snap is null then raise exception 'not_found'; end if;
-  delete from app.slots_draft;
+  delete from app.slots_draft where true;
   for c, cells in select key, value from jsonb_each(snap) loop
     if exists (select 1 from app.classes where id = c) then
       for k, v in select key, value from jsonb_each(cells) loop
@@ -601,6 +668,164 @@ begin
     on conflict (date, class_id, period) do update set text = excluded.text, teacher_id = excluded.teacher_id, created_at = now();
   end if;
   perform app.bump();
+end $$;
+
+-- ------------------------------------------------------------ admin: teacher eligibility ("Fix this" on timetable checks)
+-- adds (or removes) one subject from a teacher's "subjects they teach" list, leaving the rest alone
+create or replace function public.slotify_allow_subject(p_token text, p_teacher text, p_subject text, p_allow boolean) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+begin
+  perform app.admin(p_token);
+  if not exists (select 1 from app.subjects where id = p_subject) then raise exception 'not_found'; end if;
+  update app.people
+     set subjects = case when p_allow then (case when p_subject = any(subjects) then subjects else array_append(subjects, p_subject) end)
+                         else array_remove(subjects, p_subject) end
+   where id = upper(p_teacher) and role = 'teacher';
+  if not found then raise exception 'not_found'; end if;
+  perform app.bump();
+end $$;
+
+-- ------------------------------------------------------------ School IDs
+-- Next free School ID for a role. Keeps the style the school already uses:
+--   STU-2026-0452 (year + number) or STU-0452 (number only). New schools get the year style.
+-- Callers must hold the 'slotify:new-id' lock so two imports at once can't make the same ID.
+create or replace function app.next_person_id(p_role text) returns text
+language plpgsql volatile security definer set search_path = app as $$
+declare pfx text := case p_role when 'student' then 'STU' when 'teacher' then 'TCH' else 'ADM' end;
+        yr text := to_char(current_date, 'YYYY'); n_year int; n_plain int; w int; nxt bigint; v text;
+begin
+  select count(*) filter (where id ~ ('^' || pfx || '-[0-9]{4}-[0-9]+$')), count(*) filter (where id ~ ('^' || pfx || '-[0-9]+$'))
+    into n_year, n_plain from app.people where role = p_role;
+  if n_plain > n_year or (n_year = 0 and n_plain = 0 and p_role = 'admin') then
+    select coalesce(max(substring(id from '^' || pfx || '-([0-9]+)$')::bigint), 0) + 1,
+           greatest(4, coalesce(max(length(substring(id from '^' || pfx || '-([0-9]+)$'))), 4))
+      into nxt, w from app.people where id ~ ('^' || pfx || '-[0-9]+$');
+    loop v := pfx || '-' || lpad(nxt::text, w, '0'); exit when not exists (select 1 from app.people where id = v); nxt := nxt + 1; end loop;
+  else
+    select coalesce(max(substring(id from '^' || pfx || '-' || yr || '-([0-9]+)$')::bigint), 0) + 1 into nxt
+      from app.people where id ~ ('^' || pfx || '-' || yr || '-[0-9]+$');
+    loop v := pfx || '-' || yr || '-' || lpad(nxt::text, 4, '0'); exit when not exists (select 1 from app.people where id = v); nxt := nxt + 1; end loop;
+  end if;
+  return v;
+end $$;
+
+create or replace function app.norm_name(t text) returns text
+language sql immutable as $$ select lower(regexp_replace(coalesce(t,''), '[^A-Za-z0-9]', '', 'g')) $$;
+
+-- Import people checked on the "Upload photo or document" preview.
+-- p_rows: [{ref, role, name, class_id, roll, id?, subjects?, allow_duplicate?}]
+-- p_meta: {import_id?, files:[{name,hash}], detected, final}
+-- Never changes an existing person. Makes School IDs only for new people. All rows in one call succeed or fail together.
+create or replace function public.slotify_import_people(p_token text, p_rows jsonb, p_meta jsonb) returns jsonb
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; r jsonb; v_role text; v_name text; v_cls text; v_id text; v_pin text; dup app.people;
+        res jsonb := '[]'; n_new int := 0; n_skip int := 0; v_imp uuid := nullif(p_meta->>'import_id','')::uuid; subs text[];
+begin
+  me := app.admin(p_token);
+  if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > 150 then raise exception 'too_many_rows'; end if;
+  perform pg_advisory_xact_lock(hashtext('slotify:new-id'));
+  for r in select * from jsonb_array_elements(p_rows) loop
+    v_role := r->>'role'; v_name := left(regexp_replace(trim(coalesce(r->>'name','')), '\s+', ' ', 'g'), 80);
+    v_cls := nullif(r->>'class_id',''); v_id := upper(regexp_replace(coalesce(r->>'id',''), '\s', '', 'g'));
+    if v_role not in ('student','teacher') then
+      res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'needs_role')); n_skip := n_skip + 1; continue; end if;
+    if length(regexp_replace(v_name, '[^A-Za-z]', '', 'g')) < 2 then
+      res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'bad_name')); n_skip := n_skip + 1; continue; end if;
+    if v_role = 'student' and (v_cls is null or not exists (select 1 from app.classes where id = v_cls)) then
+      res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'needs_class')); n_skip := n_skip + 1; continue; end if;
+    if v_id <> '' then
+      if v_id !~ '^[A-Z0-9_-]{2,40}$' then
+        res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'bad_id')); n_skip := n_skip + 1; continue; end if;
+      select * into dup from app.people where id = v_id;
+      if found then
+        res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'exists', 'id', dup.id, 'name', dup.name, 'class_id', coalesce(dup.class_id,'')));
+        n_skip := n_skip + 1; continue; end if;
+    end if;
+    if not coalesce((r->>'allow_duplicate')::boolean, false) then
+      select * into dup from app.people where role = v_role and app.norm_name(name) = app.norm_name(v_name)
+       order by (class_id is not distinct from v_cls) desc limit 1;
+      if found then
+        res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'possible_duplicate', 'id', dup.id, 'name', dup.name, 'class_id', coalesce(dup.class_id,'')));
+        n_skip := n_skip + 1; continue; end if;
+    end if;
+    if v_id = '' then v_id := app.next_person_id(v_role); end if;
+    select coalesce(array_agg(s), '{}') into subs from unnest(app.txt_array(r->'subjects')) s where s in (select id from app.subjects);
+    v_pin := app.new_pin();
+    insert into app.people(id, role, name, class_id, subjects, pin_hash, roll)
+    values (v_id, v_role, v_name, case when v_role = 'student' then v_cls end, case when v_role = 'teacher' then subs else '{}' end,
+            extensions.crypt(v_pin, extensions.gen_salt('bf', 6)), nullif(left(trim(coalesce(r->>'roll','')),12),''));
+    n_new := n_new + 1;
+    res := res || jsonb_build_array(jsonb_build_object('ref', r->'ref', 'status', 'created', 'id', v_id, 'name', v_name, 'role', v_role,
+                                    'class_id', coalesce(v_cls,''), 'pin', v_pin));
+  end loop;
+  if coalesce(p_meta->>'history','yes') = 'no' then
+    null;   -- one person added by hand: not an "import", so no history row
+  elsif v_imp is null then
+    insert into app.imports(by, files, detected, imported, skipped, status)
+    values (me.id, coalesce(p_meta->'files','[]'), coalesce((p_meta->>'detected')::int, jsonb_array_length(p_rows)), n_new, n_skip,
+            case when coalesce((p_meta->>'final')::boolean, true) then 'done' else 'in progress' end)
+    returning id into v_imp;
+  else
+    update app.imports set imported = imported + n_new, skipped = skipped + n_skip,
+           status = case when coalesce((p_meta->>'final')::boolean, true) then 'done' else 'in progress' end
+     where id = v_imp and by = me.id;
+    if not found then raise exception 'not_found'; end if;
+  end if;
+  perform app.bump();
+  return jsonb_build_object('import_id', v_imp, 'results', res, 'created', n_new, 'skipped', n_skip);
+end $$;
+
+-- ------------------------------------------------------------ PIN slips
+-- PINs are stored scrambled (bcrypt) and can't be read back, so a slip needs a fresh first PIN.
+-- Only for people who have NOT chosen their own PIN yet. Slips already handed out are skipped
+-- unless p_replace is true (the old slip then stops working).
+create or replace function public.slotify_issue_slips(p_token text, p_ids jsonb, p_replace boolean) returns jsonb
+language plpgsql security definer set search_path = app, extensions as $$
+declare r app.people; v_id text; v_pin text; made jsonb := '[]'; skipped jsonb := '[]';
+begin
+  perform app.admin(p_token);
+  if jsonb_typeof(p_ids) <> 'array' or jsonb_array_length(p_ids) > 150 then raise exception 'too_many_rows'; end if;
+  for v_id in select upper(x) from jsonb_array_elements_text(p_ids) x loop
+    select * into r from app.people where id = v_id;
+    if not found or r.role = 'admin' or not r.active then
+      skipped := skipped || jsonb_build_array(jsonb_build_object('id', v_id, 'why', 'not_found')); continue; end if;
+    if not r.must_change then
+      skipped := skipped || jsonb_build_array(jsonb_build_object('id', v_id, 'why', 'own_pin')); continue; end if;
+    if r.handed_out_at is not null and not coalesce(p_replace, false) then
+      skipped := skipped || jsonb_build_array(jsonb_build_object('id', v_id, 'why', 'handed_out')); continue; end if;
+    v_pin := app.new_pin();
+    update app.people set pin_hash = extensions.crypt(v_pin, extensions.gen_salt('bf', 6)), failed = 0, locked_until = null,
+           slip_printed_at = null, handed_out_at = null, handed_out_by = null
+     where id = v_id;
+    delete from app.sessions where person_id = v_id;
+    made := made || jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name, 'role', r.role, 'class_id', coalesce(r.class_id,''), 'pin', v_pin));
+  end loop;
+  perform app.bump();
+  return jsonb_build_object('slips', made, 'skipped', skipped);
+end $$;
+
+-- records that slips were printed or downloaded (does NOT mark them handed out)
+create or replace function public.slotify_mark_printed(p_token text, p_ids jsonb) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+begin
+  perform app.admin(p_token);
+  update app.people set slip_printed_at = now()
+   where id in (select upper(x) from jsonb_array_elements_text(p_ids) x) and role <> 'admin';
+  perform app.bump();
+end $$;
+
+-- the office ticks "handed out" (p_on true) or undoes it (false)
+create or replace function public.slotify_mark_handed(p_token text, p_ids jsonb, p_on boolean) returns int
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; n int;
+begin
+  me := app.admin(p_token);
+  if jsonb_typeof(p_ids) <> 'array' or jsonb_array_length(p_ids) > 2000 then raise exception 'too_many_rows'; end if;
+  update app.people set handed_out_at = case when p_on then now() end, handed_out_by = case when p_on then me.id end
+   where id in (select upper(x) from jsonb_array_elements_text(p_ids) x) and role <> 'admin';
+  get diagnostics n = row_count;
+  perform app.bump();
+  return n;
 end $$;
 
 -- ------------------------------------------------------------ backup codes (forgot School ID or PIN)

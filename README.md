@@ -84,6 +84,45 @@ There are three ways back in, from easiest to last resort:
 
 ---
 
+## The checklist on the Today page
+
+Each step is checked against what is really saved, so it ticks itself. Statuses: *Not started*, *In progress*, *Needs attention*, *Completed*. Every step has a **What is this?** explanation and a button that opens the right screen.
+
+### Timetable markers
+
+| Marker | Meaning | Blocks publishing? |
+|---|---|---|
+| Red **!** | **Must fix** — a teacher or room is double-booked, a period has no teacher, or the teacher is inactive | Yes |
+| Amber **?** | **Please check** — for example a teacher is in a subject that is not on their list | No |
+| Blue **i** | For your information | No |
+
+Tap a marker to see the class, day, period, subject, teacher, the reason, what to check and a **Fix this** button. *Review all N periods* handles a repeated warning (for example “UMA is in Revision for 6 periods”) at once. Nothing is changed until you press a button. For subjects any teacher may take (Revision, PT, Activity), tick **Any teacher** once instead of approving each teacher.
+
+### Publishing
+
+**Check and publish** has three steps: check, review the changes, publish. Success is shown only after the database confirms it. The old live timetable stays untouched if anything fails, and you can press *Try again*. The database also refuses to publish a timetable with *Must fix* problems.
+
+## Adding people from a photo or PDF
+
+**People & PINs → Upload photo or document.** Choose one or more photos, screenshots, scans or PDFs of a register. Slotify reads the names **inside your browser** (the photo is never uploaded and is not kept), puts students in the class named in the heading (“Class 5”), and shows a preview:
+
+- Fix spelling by typing; unclear or odd-looking names are amber and **not ticked**.
+- Names that already exist, or repeat in the upload, are marked and not ticked.
+- Student or teacher is never guessed from a name; if there is no heading, you choose.
+- Nothing is saved until **Confirm and import**. Then you get a summary you can download as CSV, and the list appears under *Import history*. Uploading the same file again shows a warning.
+
+School IDs (`STU-2026-0042`, `TCH-0021`, …) are made by the database one at a time, so two admins importing together never get the same ID. If your school already uses another style (for example plain `0451`), new IDs follow it. IDs you type or that are written on the paper are kept.
+
+*What it needs:* the reading code (about 10 MB, downloaded once, then cached) loads from `cdn.jsdelivr.net`. No account and no API key. Handwriting is read less reliably than print, which is why you always review first.
+
+## PIN slips
+
+**People & PINs → PIN slips** (or the *Hand out PIN slips* step). Pick a class (or everyone), select people, and press **Print or download slips**. Each slip has the school name, the person, class, School ID, first PIN and sign-in steps. Choose **Download PDF**, **Print slips** or **Copy for Excel**.
+
+- PINs are stored scrambled and cannot be read back, so making slips issues a **new first PIN** for people who have not chosen their own. A PIN someone chose themselves is never changed, and slips already marked handed out are skipped.
+- Printing does **not** mean handed out. Tick **Handed out** (one by one or for a whole selection) when you give the slip. Slotify saves the date and your name. It can be undone.
+- Counts: total, have a PIN, printed, handed out, signed in with own PIN, still pending.
+
 ## Good to know (free plan limits)
 
 - **Pausing:** Supabase pauses a free project after **1 week with no use**. Daily school use keeps it awake. After long holidays, open the Supabase dashboard and press **Restore / Resume project**.
@@ -104,7 +143,7 @@ Each school should have its **own** copy: press **Fork** on GitHub (or "Use this
 
 ## Updating
 
-Pull the newest code into your copy. If `supabase/setup.sql` changed, run it again in the SQL Editor — it is safe to re-run and keeps your data.
+Pull the newest code into your copy. If `supabase/setup.sql` changed, run it again in the SQL Editor — it is safe to re-run and keeps your data. **This version changes `setup.sql` (publishing fix, import and PIN slip functions), so please run it again.** Until you do, the app says “Your database needs the latest Slotify update” instead of a vague error.
 
 ## For developers
 
@@ -119,9 +158,13 @@ js/api.js             calls to Supabase (/rest/v1/rpc/slotify_*), session, refre
 js/admin.js           office screens
 js/roles.js           teacher and student screens
 js/main.js            sign-in, routing, actions, start-up
+js/importer.js        photo/PDF reading, roster parsing, import flow, PIN slip PDF
+tests/                node --test tests/importer.test.js tests/sql.test.js
 sw.js                 offline cache
 supabase/setup.sql    tables (schema `app`, RLS on, no grants) + slotify_* API functions
 ```
+
+Tests: `node --test tests/importer.test.js tests/sql.test.js` (a guard that no `DELETE`/`UPDATE` in `setup.sql` is missing a `WHERE`, which Supabase rejects at run time, plus the roster parser).
 
 To try it locally: `python3 -m http.server` in this folder and open `http://localhost:8000` (with `config.js` pointing at your Supabase project).
 
