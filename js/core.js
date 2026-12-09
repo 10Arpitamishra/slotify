@@ -49,7 +49,7 @@ refresh:'<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 1
 const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]||''}</svg>`;
 
 /* ---------- state ---------- */
-const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],notes:{},people:{}});
+const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],notes:{},people:{},imports:[]});
 const S={
   token:null,me:null,stamp:0,loaded:false,offline:false,savedAt:null,lastPin:null,
   d:emptyData(),
@@ -83,34 +83,65 @@ function teacherDay(src,tid,di){const out=[];for(const cid in S.d.classes){const
 function teacherWeekCount(src,tid){let n=0;for(const cid in S.d.classes){const cells=cellsOf(src,cid);for(const k in cells)if(cells[k]?.t===tid)n++}return n}
 const subjColor=id=>'c'+((SUB(id)?.c??0)%10);
 
-/* ---------- checks ---------- */
+/* ---------- checks ----------
+   Three levels:
+     err  = Must fix. Blocks publishing (the server checks the same clash rules).
+     warn = Please check. Unusual but may be right; never blocks publishing.
+     info = For your information. Nothing to do unless you want to.
+   Every issue says what is wrong (msg), why it matters (why), what to check, and how to fix it. */
+const LVL={err:{name:'Must fix',tag:'Blocks publishing',sym:'!'},warn:{name:'Please check',tag:'Does not block publishing',sym:'?'},info:{name:'For your information',tag:'Nothing to fix',sym:'i'}};
+const isOpenSubj=sid=>!!SUB(sid)?.open;
+const teaches=(tid,sid)=>!!sid&&((T(tid)?.subjects||[]).includes(sid)||isOpenSubj(sid));
 function issues(src){
   const out=[];const p=P();if(!p)return out;
-  const add=(lvl,cid,k,msg)=>out.push({lvl,cid,k,msg});
+  const add=(lvl,code,cid,k,o)=>{const c=cellsOf(src,cid)[k]||{};out.push({lvl,code,cid,k,s:c.s||'',t:c.t||'',...o})};
+  const inRange=k=>{const di=+k.split('-')[0],pp=+k.split('-')[1];return di<days().length&&pp>=1&&pp<=nPeriods(di)};
   const bm=busyMap(src);
-  for(const k in bm){const e=bm[k];const di=+k.split('-')[0],pp=+k.split('-')[1];if(di>=days().length||pp>nPeriods(di))continue;
-    for(const t in e.t)if(e.t[t].length>1)e.t[t].forEach(cid=>add('err',cid,k,`${tName(t)} is booked in ${e.t[t].map(cName).join(' and ')} at the same time`));
+  for(const k in bm){if(!inRange(k))continue;const e=bm[k];
+    for(const t in e.t)if(e.t[t].length>1)e.t[t].forEach(cid=>add('err','teacher_clash',cid,k,{others:e.t[t].filter(c=>c!==cid),
+      msg:`${tName(t)} is booked in ${e.t[t].map(cName).join(' and ')} at the same time`,why:'A teacher cannot be in two classes at once. Students would be left without a teacher.',
+      check:`Which class should ${tName(t)} really be in at this time?`,fix:`Pick a free teacher for one of the classes, or move one period.`}));
     for(const r in e.r){const cls=e.r[r],room=S.d.rooms[r];if(!room)continue;const str=cls.reduce((a,c)=>a+(+S.d.classes[c]?.strength||0),0);
-      if(cls.length>1&&!room.shared)cls.forEach(cid=>add('err',cid,k,`${room.name} is booked by ${cls.map(cName).join(' and ')} at the same time`));
-      else if(+room.capacity&&str>+room.capacity)cls.forEach(cid=>add('err',cid,k,`${room.name} holds ${room.capacity}, but ${cls.length>1?'these classes have':cName(cid)+' has'} ${str} students`));}
+      if(cls.length>1&&!room.shared)cls.forEach(cid=>add('err','room_clash',cid,k,{others:cls.filter(c=>c!==cid),msg:`${room.name} is booked by ${cls.map(cName).join(' and ')} at the same time`,
+        why:'Two classes cannot use the same room at once.',check:`Does one of these classes use a different room?`,fix:'Choose another room for one class, or tick "Several classes can use it at once" for this room in School setup.'}));
+      else if(+room.capacity&&str>+room.capacity)cls.forEach(cid=>add('err','room_small',cid,k,{msg:`${room.name} holds ${room.capacity}, but ${cls.length>1?'these classes have':cName(cid)+' has'} ${str} students`,
+        why:'The room is too small for the students in it.',check:'Are the room size and class size in School setup right?',fix:'Choose a bigger room, or correct the numbers in School setup.'}));}
   }
+  const elig={};
   for(const cid of classIds()){const cells=cellsOf(src,cid);
-    for(const k in cells){const c=cells[k];if(!c)continue;const di=+k.split('-')[0],pp=+k.split('-')[1];if(di>=days().length||pp>nPeriods(di))continue;
+    for(const k in cells){const c=cells[k];if(!c||!inRange(k))continue;const pp=+k.split('-')[1];
       const s=SUB(c.s);
-      if(c.s&&!c.t)add('warn',cid,k,`${sName(c.s)} has no teacher yet`);
-      if(c.t&&!T(c.t))add('warn',cid,k,`Teacher ID ${c.t} is not in your teacher list`);
-      if(s&&s.kind==='lab'&&c.r&&S.d.rooms[c.r]?.type!=='lab')add('warn',cid,k,`${s.name} usually needs a lab; ${rName(c.r)} is not a lab`);
-      if(s&&s.kind==='sports'&&p.noSportsAfterLunch&&lunchAfter()&&pp>lunchAfter())add('warn',cid,k,`${s.name} is after lunch — your rule says no sports after lunch`);
-      if(c.t&&T(c.t)&&(T(c.t).subjects||[]).length&&c.s&&!(T(c.t).subjects||[]).includes(c.s))add('warn',cid,k,`${tName(c.t)} doesn't usually teach ${sName(c.s)}`);
-    }}
+      if(c.s&&!c.t)add('err','no_teacher',cid,k,{msg:`${sName(c.s)} has no teacher yet`,why:'Students would see this period without a teacher.',check:`Who teaches ${sName(c.s)} to ${cName(cid)}?`,fix:'Pick a teacher for this period, or clear the period.'});
+      if(c.t&&!T(c.t))add('err','unknown_teacher',cid,k,{msg:`Teacher ${c.t} is not an active teacher`,why:'This teacher was deleted or switched off, so nobody would come to this period.',check:'Has this teacher left the school?',fix:'Pick another teacher for this period.'});
+      if(c.t&&!c.s)add('warn','no_subject',cid,k,{msg:`${tName(c.t)} is in this period, but no subject is set`,why:'Students and the teacher will see "—" instead of a subject.',check:`What does ${tName(c.t)} teach ${cName(cid)} in this period?`,fix:'Choose the subject for this period.'});
+      if(s&&s.kind==='lab'&&c.r&&S.d.rooms[c.r]?.type!=='lab')add('warn','lab',cid,k,{msg:`${s.name} usually needs a lab; ${rName(c.r)} is not a lab`,why:'Practical subjects normally need lab equipment.',check:'Is a lab needed for this period?',fix:'Choose a lab as the room, or leave it if this is a theory period.'});
+      if(s&&s.kind==='sports'&&p.noSportsAfterLunch&&lunchAfter()&&pp>lunchAfter())add('warn','sports_after_lunch',cid,k,{msg:`${s.name} is after lunch — your rule says no sports after lunch`,why:'Your school rule (School setup) avoids sports after lunch.',check:'Can this period move before lunch?',fix:'Swap it with a period before lunch, or turn the rule off in School setup.'});
+      if(c.t&&T(c.t)&&c.s&&!teaches(c.t,c.s)){const list=T(c.t).subjects||[];const g=c.t+'|'+c.s;(elig[g]||(elig[g]=[])).push({cid,k});
+        if(list.length)add('warn','not_eligible',cid,k,{group:g,msg:`${tName(c.t)} doesn't usually teach ${sName(c.s)}`,why:`${sName(c.s)} is not in ${tName(c.t)}'s list of subjects (People & PINs → Edit), so Slotify can't tell if this is right.`,
+          check:`Is ${tName(c.t)} allowed to take ${sName(c.s)}?`,fix:`If yes, press "Yes, ${tName(c.t)} can teach ${sName(c.s)}". If any teacher may take ${sName(c.s)}, mark it "Any teacher". If not, pick another teacher.`});
+        else add('info','teacher_no_subjects',cid,k,{group:g,msg:`${tName(c.t)} has no subjects listed yet`,why:'Without a subject list, Slotify cannot check this teacher or suggest them for cover.',check:`Which subjects does ${tName(c.t)} teach?`,fix:`Press "Yes, ${tName(c.t)} can teach ${sName(c.s)}", or add their subjects under People & PINs.`});}
+    }
+    for(let di=0;di<days().length;di++){const empty=[];for(let pp=1;pp<=nPeriods(di);pp++){const c=cells[di+'-'+pp];if(!c||(!c.s&&!c.t))empty.push(pp)}
+      if(empty.length&&empty.length<nPeriods(di))add('info','empty',cid,di+'-'+empty[0],{msg:`${plural(empty.length,'empty period')} on ${DAYFULL[days()[di]]} (${empty.map(x=>'P'+x).join(', ')})`,why:'Students will see these as free periods.',check:'Are these meant to be free periods?',fix:'Tap the period to add a subject and teacher, or leave it free.'})}
+  }
   for(const tid of teacherIds())for(let di=0;di<days().length;di++){const list=teacherDay(src,tid,di);if(!list.length)continue;
     const maxDay=+T(tid).maxPerDay||+p.maxPerDay||0,maxRow=+p.maxInRow||0;
-    if(maxDay&&list.length>maxDay)add('warn',list[0].cid,di+'-'+list[0].p,`${tName(tid)} has ${list.length} periods on ${DAYFULL[days()[di]]} (limit ${maxDay})`);
+    if(maxDay&&list.length>maxDay)add('warn','max_day',list[0].cid,di+'-'+list[0].p,{msg:`${tName(tid)} has ${list.length} periods on ${DAYFULL[days()[di]]} (limit ${maxDay})`,why:'More periods than your daily limit can tire the teacher.',check:`Can another teacher take one of ${tName(tid)}'s periods that day?`,fix:'Give one period to another teacher, or change the limit in School setup.'});
     if(maxRow){let run=1,best=1,at=list[0];for(let i=1;i<list.length;i++){run=(list[i].p===list[i-1].p+1&&list[i-1].p!==lunchAfter())?run+1:1;if(run>best){best=run;at=list[i]}}
-      if(best>maxRow)add('warn',at.cid,di+'-'+at.p,`${tName(tid)} teaches ${best} periods in a row on ${DAYFULL[days()[di]]} (limit ${maxRow})`);}
+      if(best>maxRow)add('warn','max_row',at.cid,di+'-'+at.p,{msg:`${tName(tid)} teaches ${best} periods in a row on ${DAYFULL[days()[di]]} (limit ${maxRow})`,why:'Your rule asks for a break after this many periods in a row.',check:'Can one of these periods move?',fix:'Swap one period with a free one, or change the limit in School setup.'});}
   }
+  for(const i of out)if(i.group)i.groupSize=elig[i.group].length;
   return out;
 }
+/* group repeated "doesn't usually teach" warnings: UMA · Revision → 5 periods */
+function issueGroups(list){const g={},rest=[];for(const i of list){if(i.group&&i.groupSize>1){(g[i.group]||(g[i.group]=[])).push(i)}else rest.push(i)}return{groups:Object.values(g),rest}}
+const issueWhere=i=>`${cName(i.cid)} · ${days()[+i.k.split('-')[0]]||''} · P${i.k.split('-')[1]}`;
+function classReadiness(src){const iss=issues(src);return classIds().map(cid=>{let total=0,filled=0;const cells=cellsOf(src,cid);
+  for(let di=0;di<days().length;di++)for(let pp=1;pp<=nPeriods(di);pp++){total++;const c=cells[di+'-'+pp];if(c&&(c.s||c.t))filled++}
+  const mine=iss.filter(i=>i.cid===cid);return{cid,total,filled,errs:mine.filter(i=>i.lvl==='err').length,warns:mine.filter(i=>i.lvl==='warn').length}})}
+/* how a class's draft differs from what is live */
+function classDiff(cid){const a=sortObj(cellsOf('draft',cid)),b=sortObj(cellsOf('live',cid));let added=0,changed=0,removed=0;
+  for(const k in a){if(!b[k])added++;else if(JSON.stringify(a[k])!==JSON.stringify(b[k]))changed++}for(const k in b)if(!a[k])removed++;return{added,changed,removed}}
 
 /* ---------- calendar, absence and cover logic ---------- */
 const KINDS={holiday:'Holiday',exam:'Exam',event:'Event / trip',ptm:'Parent meeting',duty:'Outside duty',other:'Other'};
