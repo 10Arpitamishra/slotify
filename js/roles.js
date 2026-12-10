@@ -25,6 +25,7 @@ function brkLine(n,di){const b=(P().breaks||[]).find(x=>+x.after===n);return b&&
 function tDay(tid){
   const date=S.ui.tdate;let o=dateBar('tdate',date);const ck=dayChecks(date);if(ck.stop)return `<h1>My day</h1>`+o+ck.stop;const di=ck.di;
   for(const e of eventsOn(date))if(!(e.kind==='duty'&&!(e.teachers||[]).includes(tid)))o+=`<div class="banner">${ic('cal')}<div><b>${h(KINDS[e.kind]||'')}: ${h(e.title)}</b>${(e.classes||[]).length?' — '+h(e.classes.map(cName).join(', ')):''}${e.note?`<div class="small">${h(e.note)}</div>`:''}</div></div>`;
+  for(const m of (S.d.merges||[]).filter(m=>m.date===date&&m.ht===tid))o+=`<div class="banner">${ic('info')}<div><b>P${m.p} · ${h(cName(m.guest))} joins your ${h(cName(m.host))} class</b><div class="small">${h(sName(m.hs))} goes on as planned. Expect about ${h(String((S.d.classes[m.host]||{}).strength+(S.d.classes[m.guest]||{}).strength||''))} students in total.</div></div></div>`;
   const away=awayOn(date)[tid];
   if(away&&!away.pending)o+=`<div class="banner amber">${ic('info')}<div>You are marked away (${h(away.why)}, ${PARTS[away.part]}). Your classes are being covered.</div></div>`;
   const own=teacherDay('live',tid,di);const cov=coversOn(date).filter(c=>c.sub===tid);let count=0;
@@ -37,6 +38,8 @@ function tDay(tid){
     else o+=`<div class="pbox freep ${now?'now':''}">${when}<div class="free small">Free period</div><span></span></div>`;
     o+=brkLine(n,di);
   });
+  const mine=(S.d.missed||[]).filter(x=>x.status==='open'&&x.tid===tid);
+  if(mine.length)o+=`<h2>Lessons to make up</h2><div class="card"><p class="muted small" style="margin:0 0 6px">Your classes did not get these lessons taught. The office keeps track.</p>${mine.map(x=>`<div class="small">${h(niceDate(x.date))} · P${x.p} · ${h(cName(x.cid))} · ${h(x.sid?sName(x.sid):'')}</div>`).join('')}</div>`;
   return `<div class="row between"><h1>${date===today()?'Today':h(niceDate(date,{weekday:'long'}))}</h1><span class="badge">${plural(count,'class','classes')}</span></div>`+o;
 }
 function tWeek(tid){if(!P()||!S.d.meta?.version)return `<h1>My week</h1>`+notPublished();
@@ -62,6 +65,9 @@ function sPeriods(cid){
   const out=classOut(date,cid);
   for(const e of eventsOn(date))o+=`<div class="banner ${e===out?'amber':''}">${ic('cal')}<div><b>${h(KINDS[e.kind]||'')}: ${h(e.title)}</b>${e.note?`<div class="small">${h(e.note)}</div>`:''}</div></div>`;
   if(out)return o+`<div class="card"><div class="empty">No regular classes for ${h(cName(cid))} — ${h(out.title)}.</div></div>`;
+  for(const m of (S.d.merges||[]).filter(m=>m.date===date)){
+    if(m.guest===cid)o+=`<div class="banner amber">${ic('info')}<div><b>P${m.p}: your class joins ${h(cName(m.host))}</b><div class="small">Go to ${h(cName(m.host))} for ${h(sName(m.hs))} with ${h(tName(m.ht))}.</div></div></div>`;
+    else if(m.host===cid)o+=`<div class="banner">${ic('info')}<div><b>P${m.p}: ${h(cName(m.guest))} joins your class</b></div></div>`}
   const cells=cellsOf('live',cid);
   periods().slice(0,nPeriods(di)).forEach((pp,ix)=>{const n=ix+1;const c=cells[di+'-'+n];const cv=S.d.covers[`${date}_${cid}_${n}`];const now=isNow(date,pp);
     const when=`<div class="when"><b>P${n}</b>${h(pp.start)}</div>`;

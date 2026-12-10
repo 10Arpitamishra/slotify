@@ -49,7 +49,7 @@ refresh:'<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 1
 const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]||''}</svg>`;
 
 /* ---------- state ---------- */
-const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
+const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],merges:[],missed:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
 const S={
   token:null,me:null,stamp:0,loaded:false,offline:false,savedAt:null,lastPin:null,
   d:emptyData(),

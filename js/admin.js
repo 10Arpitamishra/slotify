@@ -317,7 +317,7 @@ function aCover(){
   const cn=coverNeeds(date);const ev=eventsOn(date).filter(e=>e.kind!=='duty');
   if(ev.length)o+=`<div class="banner">${ic('cal')}<div>${ev.map(e=>`<b>${h(e.title)}</b>${(e.classes||[]).length?' — '+h(e.classes.map(cName).join(', '))+' out':''}`).join('<br>')}</div></div>`;
   const ids=Object.keys(cn.away);
-  if(!ids.length)return o+`<div class="card"><div class="empty">${ic('check')}<p><b>Everyone is in.</b> Nothing to cover on ${h(niceDate(date))}.</p></div></div>`+whatIfCard(date);
+  if(!ids.length)return o+`<div class="card"><div class="empty">${ic('check')}<p><b>Everyone is in.</b> Nothing to cover on ${h(niceDate(date))}.</p></div></div>`+joinsCard(date)+whatIfCard(date)+missedCard();
   o+=planCard(date,engineAway(date),`Whole-school plan for ${niceDate(date)}`,true);
   o+=`<div class="row wrap between"><p><b>${cn.done} of ${cn.need}</b> periods covered.</p>${cn.need>cn.done?`<button class="btn sec" data-a="cover-auto">Fill the rest with the fairest choice</button>`:''}</div>`;
   for(const tid of ids){const info=cn.away[tid];const rows=cn.list.filter(x=>x.tid===tid);
@@ -331,7 +331,7 @@ function aCover(){
         o+=`<select data-ch="cover" data-id="${h(x.id)}" aria-label="Cover for ${h(cName(x.cid))} period ${x.p}">${opt('',cur?'— Remove cover —':'— Choose who covers —',!cur)}${opt('self','Self-study (no teacher)',cur&&cur.self)}${cur&&cur.sub&&!cand.find(c=>c.tid===cur.sub)?opt(cur.sub,tName(cur.sub),true):''}${cand.map((c,i)=>opt(c.tid,`${i<3?'★ ':''}${tName(c.tid)} — ${c.why.join(', ')}`,cur&&cur.sub===c.tid)).join('')}</select>${!cur&&!cand.length?'<div class="muted xs">Nobody is free this period.</div>':''}`}
       o+=`</div></div>`}
     o+=`</section>`}
-  return o+whatIfCard(date);
+  return o+joinsCard(date)+whatIfCard(date)+missedCard();
 }
 
 /* ----- absence planner: whole-school effect and up to 3 ready arrangements (preview only, nothing is saved) ----- */
@@ -348,10 +348,9 @@ function planOptions(r,use){
 }
 /* the button that saves a chosen arrangement as real cover. Options that join classes stay preview-only until merge records exist. */
 function planUse(r,o,i,use){
-  const bad=r.checked[i]&&r.checked[i].length,joins=o.assignments.some(a=>a.kind==='merge');
-  if(bad)return '';
-  if(joins)return `<p class="muted small" style="margin:8px 0 0">This option joins classes, so it cannot be saved yet. Joining classes will be saved once class-joining records are added.</p>`;
-  return `<div class="row" style="margin-top:8px"><button class="btn sm" data-a="plan-use" data-d="${h(use.date)}" data-i="${i}">Use this arrangement</button><span class="muted xs">Saves who covers each period. Teachers see it on their phone.</span></div>`;
+  if(r.checked[i]&&r.checked[i].length)return '';
+  const joins=o.assignments.filter(a=>a.kind==='merge'&&!a.released).length+o.assignments.filter(a=>a.kind==='merge'&&a.released).length;
+  return `<div class="row" style="margin-top:8px"><button class="btn sm" data-a="plan-use" data-d="${h(use.date)}" data-i="${i}">Use this arrangement</button><span class="muted xs">Saves who covers each period${joins?' and which classes join':''}. Teachers and students see it on their phone.</span></div>`;
 }
 function planCard(date,away,title,canUse){
   let r;try{r=absencePlan(date,away)}catch(e){console.error(e);return `<div class="card"><p class="muted">Could not work out an arrangement for this day. Please tell the Slotify helper.</p></div>`}
@@ -365,6 +364,23 @@ function planCard(date,away,title,canUse){
   else{o+=`<div class="banner amber">${ic('alert')}<div><b>Not every period can have a teacher.</b> Every rule was tried, and Slotify will not invent one. For these periods no teacher is free and no class can be joined, so the class does self-study (work set for them, not a taught lesson):<ul style="margin:6px 0 0;padding-left:18px">${r.why.map(w=>`<li>${h(w)}</li>`).join('')}</ul></div></div>
     <p class="muted small" style="margin-top:10px">The closest arrangement is below. You can save it, and those periods are recorded as self-study.</p>`+planOptions(r,use)}
   return o+`</section>`;
+}
+/* classes that are joined on this date, and lessons the students did not get */
+function joinsCard(date){
+  const ms=(S.d.merges||[]).filter(m=>m.date===date&&m.status!=='cancelled');if(!ms.length)return '';
+  const byHost={};for(const m of ms)(byHost[m.host+'|'+m.p]||(byHost[m.host+'|'+m.p]=[])).push(m);
+  return `<section class="card"><h3 style="margin:0 0 6px">Classes joined on ${h(niceDate(date))}</h3><div class="col">${Object.values(byHost).sort((a,b)=>a[0].p-b[0].p).map(g=>{const m0=g[0];
+    return `<div class="issue"><div class="grow"><b>P${m0.p} · ${h(cName(m0.host))}</b> with ${h(tName(m0.ht))} (${h(sName(m0.hs))}) is joined by ${h(g.map(m=>cName(m.guest)).join(', '))}
+      <div class="muted xs">${g.some(m=>m.lesson==='replaced')?'Some of these classes miss their own lesson (tracked below).':'Every class keeps its own subject.'}</div></div>${g.map(m=>`<button class="btn sec sm" data-a="merge-cancel" data-id="${h(m.id)}">Cancel ${h(cName(m.guest))}</button>`).join('')}</div>`}).join('')}</div></section>`;
+}
+const MISSR={supervised:'Only supervised',self_study:'Self-study',merged:'Joined another lesson'};
+function missedCard(){
+  const list=(S.d.missed||[]).filter(x=>x.status==='open');
+  const done=(S.d.missed||[]).filter(x=>x.status!=='open').length;
+  if(!list.length&&!done)return '';
+  return `<section class="card" id="sec-missed"><h3 style="margin:0">Lessons to make up <span class="muted">(${list.length})</span></h3><p class="muted small" style="margin:2px 0 8px">Periods where the class did not get its own taught lesson. They stay here until you mark them made up or not needed.</p>
+   ${list.length?`<div class="scroll"><table class="tbl"><thead><tr><th>Date</th><th>Class</th><th>Period</th><th>Subject</th><th>Teacher</th><th>What happened</th><th></th></tr></thead><tbody>${list.map(x=>`<tr><td>${h(niceDate(x.date))}</td><td>${h(cName(x.cid))}</td><td>P${x.p}</td><td>${h(x.sid?sName(x.sid):'')}</td><td>${h(x.tid?tName(x.tid):'')}</td><td>${h(MISSR[x.reason]||x.reason)}</td><td style="text-align:right;white-space:nowrap"><button class="btn sm" data-a="missed-set" data-id="${h(x.id)}" data-st="made_up">Made up</button> <button class="btn sec sm" data-a="missed-set" data-id="${h(x.id)}" data-st="waived">Not needed</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Nothing is waiting.</p>'}
+   ${done?`<p class="muted xs" style="margin-top:8px">${plural(done,'earlier lesson')} already made up or marked not needed.</p>`:''}</section>`;
 }
 function whatIfCard(date){
   let o=`<section class="card"><div class="row wrap between"><div><h3 style="margin:0">If someone is away</h3><p class="muted small" style="margin:2px 0 0">A ready answer for each teacher, so a late message ("I can't come") already has an arrangement waiting.</p></div>${S.ui.standby?'':`<button class="btn sec sm" data-a="standby-run">Check everyone</button>`}</div>`;

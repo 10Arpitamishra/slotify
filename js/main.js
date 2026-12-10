@@ -161,16 +161,20 @@ const A={
   'standby-run':()=>{S.ui.standby=true;render()},
   'whatif':d=>{S.ui.whatif=d.k;render()},
   'plan-use':async d=>{const date=d.d,i=+d.i;let r;try{r=absencePlan(date,engineAway(date))}catch(e){toast('Could not work this out again. Please try once more.','err');return}
-    const o=r.options[i];if(!o||(r.checked[i]&&r.checked[i].length)||o.assignments.some(a=>a.kind==='merge')){toast('This arrangement cannot be saved.','err');return}
+    const o=r.options[i];if(!o||(r.checked[i]&&r.checked[i].length)){toast('This arrangement cannot be saved.','err');return}
     const absent={};for(const x of r.impact)absent[x.cid+'|'+x.p]=x.tid;
-    const rows=[];
+    const di=dayIdx(date),rows=[],merges=[];
     for(const a of o.assignments){
       if(a.kind==='sub')for(const c of a.classes)rows.push({date,cid:c,p:a.p,absent:absent[c+'|'+a.p]||a.from||'',sub:a.tid,self:false,subj:a.sid||'',r:''});
-      else if(a.kind==='none')rows.push({date,cid:a.cid,p:a.p,absent:absent[a.cid+'|'+a.p]||a.from||'',sub:'',self:true,subj:a.sid||'',r:''})}
+      else if(a.kind==='none')rows.push({date,cid:a.cid,p:a.p,absent:absent[a.cid+'|'+a.p]||a.from||'',sub:'',self:true,subj:a.sid||'',r:''});
+      else if(a.kind==='merge'){const own=(cellsOf('live',a.cid)[di+'-'+a.p])||{};
+        merges.push({cid:a.cid,host:a.host,p:a.p,hs:a.hostSid||'',ht:a.hostTid||'',gs:a.released?(own.s||''):(a.sid||own.s||''),absent:a.released?(own.t||''):(absent[a.cid+'|'+a.p]||a.from||''),freed:a.released?(a.freed||''):'',lesson:a.lesson==='delivered'?'delivered':'replaced'})}}
     const nSelf=rows.filter(x=>x.self).length;
-    confirmBox('Use this arrangement?',`${plural(rows.length,'period')} will be saved for ${niceDate(date)}${nSelf?` (${plural(nSelf,'period')} as self-study)`:''}. Teachers will see their extra periods on their phone. You can change any of them afterwards.`,'Use it',async()=>{
+    confirmBox('Use this arrangement?',`${plural(rows.length,'period')} will be saved for ${niceDate(date)}${nSelf?` (${plural(nSelf,'period')} as self-study)`:''}${merges.length?` and ${plural(merges.length,'class','classes')} will join another class`:''}. Teachers and students will see it on their phone. You can change or cancel any of it afterwards.`,'Use it',async()=>{
       for(const x of rows)S.d.covers[`${x.date}_${x.cid}_${x.p}`]=x;render();
-      if((await call('slotify_set_covers',{p_rows:rows})).ok)toast(`Saved ${plural(rows.length,'period')}.`)},false)},
+      if((await call('slotify_apply_plan',{p_date:date,p_covers:rows,p_merges:merges})).ok)toast(`Saved ${plural(rows.length,'period')}${merges.length?` and ${plural(merges.length,'join')}`:''}.`)},false)},
+  'merge-cancel':d=>confirmBox('Cancel this join?','The class goes back to its own lesson. Any cover you saved stays as it is, so check it afterwards.','Cancel the join',()=>call('slotify_cancel_merge',{p_id:d.id})),
+  'missed-set':async d=>{if((await call('slotify_set_missed',{p_id:d.id,p_status:d.st,p_note:'',p_made_up_on:d.st==='made_up'?today():null})).ok)toast(d.st==='made_up'?'Marked as made up.':'Marked as not needed.')},
   'whatif-clear':()=>{S.ui.whatif=null;render()},
   'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=fv('part'),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
     const ds=schoolDaysBetween(from,to);if(!ds.length){toast('No school days in those dates.','err');return}closeModal();
