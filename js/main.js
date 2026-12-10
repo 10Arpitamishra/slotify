@@ -182,6 +182,15 @@ const A={
   'deleg-end':()=>confirmBox('End the stand-in?','The teacher goes back to a normal teacher account straight away.','End it',()=>call('slotify_revoke_delegate',{})),
   'notif-ack':async d=>{await call('slotify_ack',{p_id:d.id})},
   'notif-read':async()=>{await call('slotify_mark_read',{p_ids:null})},
+  'swap-open':d=>{if(S.ui.as){toast('This is a preview — teachers ask from their own phone.');return}swapOpen(d.c,+d.p)},
+  'swap-send':async()=>{const c=S.ui.swapCtx;const b=fv('back');const [bc,bp]=b?b.split('|'):['',''];
+    const p={date:c.date,cid:c.cid,p:c.p,to:fv('to'),reason:fv('reason'),back_class:bc,back_p:bp};closeModal();
+    if((await call('slotify_ask_swap',{p})).ok)toast('Sent. You will see the answer here.')},
+  'swap-yes':async d=>{if((await call('slotify_answer_swap',{p_id:d.id,p_accept:true})).ok)toast('Thank you. The office will approve it.')},
+  'swap-no':async d=>{await call('slotify_answer_swap',{p_id:d.id,p_accept:false})},
+  'swap-cancel':d=>confirmBox('Cancel this swap?','Your colleague is told.','Cancel the swap',()=>call('slotify_cancel_swap',{p_id:d.id})),
+  'swap-ok':async d=>{if((await call('slotify_decide_swap',{p_id:d.id,p_approve:true})).ok)toast('Approved. It is saved as cover.')},
+  'swap-rej':async d=>{await call('slotify_decide_swap',{p_id:d.id,p_approve:false})},
   'otab':d=>{S.ui.otab=d.k;render()},
   'merge-cancel':d=>confirmBox('Cancel this join?','The class goes back to its own lesson. Any cover you saved stays as it is, so check it afterwards.','Cancel the join',()=>call('slotify_cancel_merge',{p_id:d.id})),
   'missed-set':async d=>{if((await call('slotify_set_missed',{p_id:d.id,p_status:d.st,p_note:'',p_made_up_on:d.st==='made_up'?today():null})).ok)toast(d.st==='made_up'?'Marked as made up.':'Marked as not needed.')},
@@ -318,7 +327,7 @@ const A={
   'note-open':d=>{if(S.ui.as){toast('This is a preview — teachers add notes from their own phone.');return}noteOpen(d.c,+d.p)},
   'note-save':async()=>{const text=fv('text'),cid=fv('cid'),p=+fv('p');closeModal();if((await call('slotify_save_note',{p_date:S.ui.tdate,p_class:cid,p_period:p,p_text:text})).ok)toast(text?'Note saved.':'Note removed.')},
 };
-const CH={partsel:v=>{const b=document.getElementById('pp-box');if(b)b.hidden=v!=='periods'},
+const CH={swapto:t=>{const b=document.getElementById('swap-back');if(b)b.innerHTML=swapBackOptions(t)},partsel:v=>{const b=document.getElementById('pp-box');if(b)b.hidden=v!=='periods'},
   cls:v=>{S.ui.cls=v;render()},tch:v=>{S.ui.tch=v;render()},freeday:v=>{S.ui.freeDay=+v;render()},
   'date-pick':(v,d)=>{if(v){S.ui[d.f]=v;render()}},
   'cell-re':()=>{const e=S.cellEdit;openCell(e.cid,e.k,{s:fv('s'),t:fv('t'),r:fv('r')})},

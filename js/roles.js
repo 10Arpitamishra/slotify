@@ -27,7 +27,7 @@ function brkLine(n,di){const b=(P().breaks||[]).find(x=>+x.after===n);return b&&
 
 /* ----- teacher ----- */
 function tDay(tid){
-  const date=S.ui.tdate;let o=notifCard()+dateBar('tdate',date);const ck=dayChecks(date);if(ck.stop)return `<h1>My day</h1>`+o+ck.stop;const di=ck.di;
+  const date=S.ui.tdate;let o=notifCard()+swapInbox(tid)+dateBar('tdate',date);const ck=dayChecks(date);if(ck.stop)return `<h1>My day</h1>`+o+ck.stop;const di=ck.di;
   for(const e of eventsOn(date))if(!(e.kind==='duty'&&!(e.teachers||[]).includes(tid)))o+=`<div class="banner">${ic('cal')}<div><b>${h(KINDS[e.kind]||'')}: ${h(e.title)}</b>${(e.classes||[]).length?' — '+h(e.classes.map(cName).join(', ')):''}${e.note?`<div class="small">${h(e.note)}</div>`:''}</div></div>`;
   for(const m of (S.d.merges||[]).filter(m=>m.date===date&&m.ht===tid))o+=`<div class="banner">${ic('info')}<div><b>P${m.p} · ${h(cName(m.guest))} joins your ${h(cName(m.host))} class</b><div class="small">${h(sName(m.hs))} goes on as planned. Expect about ${h(String((S.d.classes[m.host]||{}).strength+(S.d.classes[m.guest]||{}).strength||''))} students in total.</div></div></div>`;
   const away=awayOn(date)[tid];
@@ -38,7 +38,7 @@ function tDay(tid){
     if(cv){count++;o+=`<div class="pbox cover ${now?'now':''}">${when}<div><span class="badge red">Cover</span> <b>${h(cName(cv.cid))}</b> · ${h(sName(cv.subj))}<div class="muted small">For ${h(tName(cv.absent))}${cv.r?' · '+h(rName(cv.r)):''}</div></div><button class="btn ghost sm" data-a="note-open" data-c="${h(cv.cid)}" data-p="${n}" aria-label="Class note">${ic('note','s')}</button></div>`}
     else if(mine){const out=classOut(date,mine.cid);const gone=(away&&!away.pending&&awayAt(away,n))||out;if(!gone)count++;
       const note=Object.values(S.d.notes).find(z=>z.date===date&&z.cid===mine.cid&&+z.p===n);
-      o+=`<div class="pbox ${now?'now':''} ${gone?'gone':''}">${when}<div><span class="badge ${subjColor(mine.s)}">${h(sShort(mine.s))}</span> <b>${h(cName(mine.cid))}</b>${mine.r?` · ${h(rName(mine.r))}`:''}${out?`<div class="small">Class out: ${h(out.title)}</div>`:''}${note?`<div class="small muted">📝 ${h(note.text)}</div>`:''}</div>${gone?'<span></span>':`<button class="btn ghost sm" data-a="note-open" data-c="${h(mine.cid)}" data-p="${n}" aria-label="Class note for ${h(cName(mine.cid))}">${ic('note','s')}</button>`}</div>`}
+      o+=`<div class="pbox ${now?'now':''} ${gone?'gone':''}">${when}<div><span class="badge ${subjColor(mine.s)}">${h(sShort(mine.s))}</span> <b>${h(cName(mine.cid))}</b>${mine.r?` · ${h(rName(mine.r))}`:''}${out?`<div class="small">Class out: ${h(out.title)}</div>`:''}${note?`<div class="small muted">📝 ${h(note.text)}</div>`:''}</div>${gone?'<span></span>':`<span class="row" style="gap:2px"><button class="btn ghost sm" data-a="swap-open" data-c="${h(mine.cid)}" data-p="${n}" aria-label="Ask someone to take this period">${ic('swap','s')}</button><button class="btn ghost sm" data-a="note-open" data-c="${h(mine.cid)}" data-p="${n}" aria-label="Class note for ${h(cName(mine.cid))}">${ic('note','s')}</button></span>`}</div>`}
     else o+=`<div class="pbox freep ${now?'now':''}">${when}<div class="free small">Free period</div><span></span></div>`;
     o+=brkLine(n,di);
   });

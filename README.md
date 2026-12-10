@@ -217,3 +217,24 @@ MIT — free to use, copy and change. See [LICENSE](LICENSE).
 - **Joining rules:** each rule can say how far apart classes may be (usual: neighbours only; Activity: any classes).
 - **Cover:** a teacher who already teaches that class that day is preferred. A period with nobody to cover is called self-study.
 - **Use this arrangement:** saves who covers each period (and self-study periods). Options that join classes stay preview-only until class-joining records exist.
+
+
+## Phases 4 to 6 (joins, approvals, swaps)
+
+- **Joined classes (Phase 4):** pressing "Use this arrangement" saves each join as a record (who joined whom, which lesson). The database refuses a join that is not in the real timetable, has no joining rule, is too far apart, too big, or is chained. Teachers and students see joins on their day.
+- **Missed lessons (Phase 4):** a class that only got supervision, self-study, or sat in another subject's lesson gets a "lesson to make up" entry. It stays until the office marks it made up or not needed.
+- **Approval centre (Phase 5):** leave requests show the whole-school effect before you decide ("Check the effect"). "Approve and arrange cover" approves and saves the recommended cover in one step. Leave can be for a full day, a half, or chosen periods.
+- **Principal stand-in (Phase 5):** the principal names a teacher and dates. That teacher gets an Office tab (approvals, cover plan, swaps, notices) and nothing else: no settings, people, PINs or publishing. The principal can end it at any time. Dates use the school's time zone (default Asia/Kolkata; `settings.params->>'tz'` changes it).
+- **Notifications (Phase 5):** in-app only. Cover duties and class joins ask for a "Got it". Email is not built.
+- **Period swaps (Phase 6):** a teacher asks a free colleague to take a period (optionally taking one of theirs in return). The colleague answers, then the office approves, and it is saved as cover.
+
+### Going live checklist
+1. Merge the pull requests in order (the base of each is shown on GitHub).
+2. Supabase dashboard, SQL Editor: run the whole `supabase/setup.sql`. It is safe to run again and only adds things.
+3. Check the PT ground size (Setup, Rooms) and the joining rules (Setup, When classes may join).
+4. Open the site, sign in, and look at the Cover plan and Requests screens.
+
+### Known limits
+- Room size is checked by the cover planner before you can save a join; the database checks the rule's own group limit.
+- Missed-lesson tracking starts when an arrangement or cover is saved; nothing is back-filled.
+- A teacher standing in for the principal cannot undo what they approve; the principal can edit or cancel any of it.

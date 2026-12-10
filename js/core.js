@@ -49,7 +49,7 @@ refresh:'<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 1
 const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]||''}</svg>`;
 
 /* ---------- state ---------- */
-const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],merges:[],missed:[],notifications:[],delegations:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
+const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],merges:[],missed:[],notifications:[],delegations:[],swaps:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
 const S={
   token:null,me:null,stamp:0,loaded:false,offline:false,savedAt:null,lastPin:null,
   d:emptyData(),
@@ -292,6 +292,40 @@ function planPayload(date,r,i){
       merges.push({cid:a.cid,host:a.host,p:a.p,hs:a.hostSid||'',ht:a.hostTid||'',gs:a.released?(own.s||''):(a.sid||own.s||''),absent:a.released?(own.t||''):(absent[a.cid+'|'+a.p]||a.from||''),freed:a.released?(a.freed||''):'',lesson:a.lesson==='delivered'?'delivered':'replaced'})}}
   return{rows,merges};
 }
+
+/* ---------- swaps: one teacher asks another to take a period ---------- */
+function freeTeachersAt(date,p,except){
+  const di=dayIdx(date);if(di<0)return [];
+  return teacherIds().filter(t=>t!==except&&!teacherDay('live',t,di).some(x=>x.p===p)
+    &&!coversOn(date).some(c=>c.sub===t&&+c.p===p)&&!((awayOn(date)[t])&&awayAt(awayOn(date)[t],p)));
+}
+const SWAPST={asked:'Waiting for the colleague',accepted:'Waiting for the office',declined:'Declined',approved:'Approved',rejected:'Not approved',cancelled:'Cancelled'};
+const swapLine=w=>`${niceDate(w.date)} · P${w.p} · ${cName(w.cid)}${w.bcid?` (and ${cName(w.bcid)} P${w.bp} in return)`:''}`;
+function swapInbox(tid){
+  const mine=(S.d.swaps||[]).filter(w=>w.to===tid&&w.status==='asked'&&w.date>=today());
+  const sent=(S.d.swaps||[]).filter(w=>w.from===tid&&['asked','accepted'].includes(w.status)&&w.date>=today());
+  if(!mine.length&&!sent.length)return '';
+  return `<section class="card" id="swaps"><h3 style="margin:0 0 6px">Period swaps</h3><div class="col">
+   ${mine.map(w=>`<div class="row between wrap" style="gap:8px"><div class="grow"><b>${h(tName(w.from))}</b> asks you to take<div class="small">${h(swapLine(w))}</div>${w.reason?`<div class="small muted">“${h(w.reason)}”</div>`:''}</div><span class="row"><button class="btn sm" data-a="swap-yes" data-id="${h(w.id)}">Yes, I can</button><button class="btn sec sm" data-a="swap-no" data-id="${h(w.id)}">No</button></span></div>`).join('')}
+   ${sent.map(w=>`<div class="row between wrap" style="gap:8px"><div class="grow">You asked <b>${h(tName(w.to))}</b><div class="small">${h(swapLine(w))}</div><div class="small muted">${h(SWAPST[w.status])}</div></div><button class="btn ghost sm" data-a="swap-cancel" data-id="${h(w.id)}">Cancel</button></div>`).join('')}</div></section>`;
+}
+function swapOpen(cid,p){
+  const date=S.ui.tdate,me=S.ui.as||S.me.id;const free=freeTeachersAt(date,p,me);
+  if(!free.length){toast('Nobody is free in that period.','err');return}
+  S.ui.swapCtx={date,cid,p};
+  modal(`Ask someone to take P${p}`,`<p class="small">${h(cName(cid))} · ${h(niceDate(date))}. Only teachers who are free in that period are listed. Your colleague answers first, then the office approves.</p>
+   <label class="f">Who<select name="to" data-ch="swapto">${free.map(t=>opt(t,tName(t))).join('')}</select></label>
+   <label class="f">In return, take one of their lessons <span class="hint">(optional)</span><select name="back" id="swap-back">${swapBackOptions(free[0])}</select></label>
+   <label class="f">Reason (optional)<input type="text" name="reason" maxlength="200"></label>`,
+   `<button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="swap-send">${ic('send')}Send</button>`);
+}
+function swapBackOptions(t){
+  const {date,p}=S.ui.swapCtx;const di=dayIdx(date),me=S.ui.as||S.me.id;
+  const mineBusy=teacherDay('live',me,di).map(x=>x.p);
+  const opts=teacherDay('live',t,di).filter(x=>x.p!==p&&!mineBusy.includes(x.p)).map(x=>opt(x.cid+'|'+x.p,`P${x.p} · ${cName(x.cid)} · ${sName(x.s)}`));
+  return opt('','No, just this period')+opts.join('');
+}
+
 /* ---------- notifications ---------- */
 const NOTE_ICON={cover:'swap',cover_cancelled:'info',join:'info',request_new:'inbox',request_decided:'check',delegate:'key'};
 function notifCard(){

@@ -432,6 +432,10 @@ function reqCard(r,admin){
 function impactBox(im){
   return `<div class="plan-opt" style="flex-basis:100%;margin-top:8px"><b>If you approve</b><ul style="margin:6px 0 0">${im.days.map(x=>x.err?`<li>${h(niceDate(x.date))}: could not be worked out</li>`:!x.lessons?`<li>${h(niceDate(x.date))}: no lessons are affected</li>`:`<li>${h(niceDate(x.date))}: ${plural(x.lessons,'lesson')} in ${plural(x.classes,'class','classes')} need cover. ${x.complete?'Every period can have a teacher':`${plural(x.self,'period')} would be self-study`}${x.joins?`, ${plural(x.joins,'class','classes')} would join another`:''}.${x.complete&&x.supervised?` ${plural(x.supervised,'period')} would only be supervised.`:''}</li>`).join('')}</ul>${im.more?`<p class="muted xs" style="margin:4px 0 0">${im.more} more day${im.more>1?'s':''} not shown.</p>`:''}</div>`;
 }
+function swapDesk(){
+  const list=(S.d.swaps||[]).filter(w=>w.status==='accepted'&&w.date>=today());if(!list.length)return '';
+  return `<section class="card"><h3 style="margin:0 0 6px">Period swaps waiting for you <span class="muted">(${list.length})</span></h3><div class="col">${list.map(w=>`<div class="row between wrap" style="gap:8px"><div class="grow"><b>${h(tName(w.to))}</b> takes <b>${h(tName(w.from))}</b>'s period<div class="small">${h(swapLine(w))}</div>${w.reason?`<div class="small muted">“${h(w.reason)}”</div>`:''}</div><span class="row"><button class="btn sm" data-a="swap-ok" data-id="${h(w.id)}">Approve</button><button class="btn sec sm" data-a="swap-rej" data-id="${h(w.id)}">Not approved</button></span></div>`).join('')}</div></section>`;
+}
 function delegCard(){
   const dl=(S.d.delegations||[])[0];const me=S.me.role==='admin'&&!S.ui.as;
   if(!me)return dl&&S.me.deputy?`<div class="banner amber">${ic('key')}<div><b>You are standing in for the principal until ${h(niceDate(dl.to))}.</b> You can approve leave, arrange cover and post notices. Settings, people and PINs stay with the principal.</div></div>`:'';
@@ -442,7 +446,7 @@ function delegCard(){
    <div><button class="btn sm" data-a="deleg-save">${dl?'Change the stand-in':'Name a stand-in'}</button></div></section>`;
 }
 function aRequests(){const all=reqList();const pend=all.filter(r=>r.status==='pending'),done=all.filter(r=>r.status!=='pending').slice(0,40);
-  return notifCard()+delegCard()+`<div class="top"><div><h1>Approval centre</h1><p class="muted small">Leave, "not coming today" and timetable problems sent by teachers. "Check the effect" shows what approving would mean for the whole school before you decide. Nothing is saved until you press a button.</p></div></div>
+  return notifCard()+delegCard()+swapDesk()+`<div class="top"><div><h1>Approval centre</h1><p class="muted small">Leave, "not coming today" and timetable problems sent by teachers. "Check the effect" shows what approving would mean for the whole school before you decide. Nothing is saved until you press a button.</p></div></div>
   <h2>Waiting (${pend.length})</h2>${pend.length?`<div class="col">${pend.map(r=>reqCard(r,true)).join('')}</div>`:'<p class="muted">Nothing waiting.</p>'}
   ${done.length?`<h2>Earlier</h2><div class="col">${done.map(r=>reqCard(r,true)).join('')}</div>`:''}`}
 
