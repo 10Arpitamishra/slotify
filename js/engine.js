@@ -58,8 +58,12 @@ const nameT=(E,t)=>(E.ctx.teachers[t]||{}).name||t;
 const nameS=(E,s)=>(E.ctx.subjects[s]||{}).name||s||'a lesson';
 
 /* may these classes sit together for this subject, in this room? */
+function gradeOf(E,c){const n=parseInt((E.ctx.classes[c]||{}).name,10);return Number.isFinite(n)?n:E.cids.indexOf(c)+1}
 function groupOk(E,sid,classes,host,p){
   const j=E.mayJoin(sid,classes);if(!j.ok)return j;
+  /* only neighbouring classes sit together: never a junior with a senior */
+  const gap=E.ctx.maxGradeGap==null?1:+E.ctx.maxGradeGap;
+  if(gap<99){const g=classes.map(c=>gradeOf(E,c));if(Math.max(...g)-Math.min(...g)>gap)return{ok:false,why:'gap',gap}}
   const cap=E.capacity(host,p),total=classes.reduce((a,c)=>a+E.strength(c),0);
   const lim=Math.min(cap,j.max||Infinity);
   if(total>lim)return{ok:false,why:'room',total,lim};
@@ -267,9 +271,11 @@ function explainNone(E,a,existing){
   const flexN=E.cids.filter(c=>c!==a.cid&&!E.out(c)&&E.isFlex((E.cell(c,a.p)||{}).s)&&(E.cell(c,a.p)||{}).t&&!E.awayAt((E.cell(c,a.p)||{}).t,a.p)).length;
   if(flexN<2)why.push(flexN?'only one flexible lesson (Revision, Activity or PT) is running, and two are needed to free a teacher':'no flexible lesson (Revision, Activity or PT) is running at this time, so no teacher can be freed');
   const hosts=E.cids.filter(c=>c!==a.cid&&!E.out(c)&&(E.cell(c,a.p)||{}).t&&!E.awayAt((E.cell(c,a.p)||{}).t,a.p));
-  let roomMsg='';const roomFail=hosts.some(h=>{const k=E.cell(h,a.p);const g=E.mayJoin(k.s,[a.cid,h]).ok&&groupOk(E,k.s,[h,a.cid],h,a.p);if(g&&!g.ok){roomMsg=` (e.g. ${g.total} students in a room for ${g.lim})`;return true}return false});
+  let roomMsg='';let gapFail=false;const roomFail=hosts.some(h=>{const k=E.cell(h,a.p);const g=E.mayJoin(k.s,[a.cid,h]).ok&&groupOk(E,k.s,[h,a.cid],h,a.p);if(g&&!g.ok){if(g.why==='gap'){gapFail=true;return false}roomMsg=` (e.g. ${g.total} students in a room for ${g.lim})`;return true}return false});
   const ruleFail=hosts.every(h=>!E.mayJoin((E.cell(h,a.p)||{}).s,[a.cid,h]).ok);
-  if(roomFail)why.push('joining another class would not fit in the room'+roomMsg);
+  if(roomFail)why.push('joining a neighbouring class would not fit in the room'+roomMsg);
+  const near=hosts.filter(h=>Math.abs(gradeOf(E,h)-gradeOf(E,a.cid))<=(E.ctx.maxGradeGap==null?1:+E.ctx.maxGradeGap));
+  if(!near.length&&hosts.length)why.push('only neighbouring classes may join, and no neighbouring class has a teacher with a lesson at this time');
   if(ruleFail)why.push('no joining rule allows '+C+' to sit with a class that has a lesson now');
   return`P${a.p} · Class ${C}: `+why.join('; ')+'.';
 }
@@ -338,5 +344,5 @@ function planRange(ctx,dates,awayFor,opt){
   return days;
 }
 
-return{planDay,planRange,standby,validate,impactOf,mk,groupOk,W};
+return{planDay,planRange,standby,validate,impactOf,mk,groupOk,gradeOf,W};
 });

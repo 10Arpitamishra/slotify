@@ -130,12 +130,37 @@ test('zero slack: two flexible lessons are joined to free a teacher who covers t
 });
 test('a core lesson is never released: with one flexible lesson and no room to join it, the day is not covered', () => {
   const ctx = zeroSlack();
-  ctx.live[2]['0-1'] = cell('maths', 'B'); // class 2 now core; only class 3 (Activity) is flexible
-  ctx.classes[3].strength = 25;           // joining it would be 35 in a room of 30
+  ctx.live[3]['0-1'] = cell('maths', 'C');   // class 3 is core
+  ctx.live[2]['0-1'] = cell('activity', 'B'); // class 2 (a neighbour of class 1) is the only flexible lesson
+  ctx.classes[2].strength = 25;               // joining it would be 35 in a room of 30
   const r = Engine.planDay(ctx, DATE, { A: 'all' });
   assert.equal(r.complete, false);
   assert.match(r.why[0], /only one flexible lesson/);
   assert.match(r.why[0], /35 students in a room for 30/);
+});
+
+test('only neighbouring classes may join: class 1 never sits with class 3, even if it would fit', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'pt']),
+    teachers: { A: teach('A', ['maths']), B: teach('B', ['pt']) },
+    classes: { 1: cls('1', 10), 3: cls('3', 10) },
+    mergeRules: { ...FLEX },
+    live: { 1: { '0-1': cell('maths', 'A') }, 3: { '0-1': cell('pt', 'B') } },
+  });
+  const r = Engine.planDay(ctx, DATE, { A: 'all' });
+  assert.equal(r.complete, false);
+  assert.match(r.why[0], /neighbouring/);
+  ctx.classes[2] = cls('2', 10); ctx.live[2] = { '0-1': cell('pt', 'B2') }; ctx.teachers.B2 = teach('B2', ['pt']);
+  const r2 = Engine.planDay(ctx, DATE, { A: 'all' });
+  assert.equal(r2.complete, true);
+  assert.ok(r2.options.every(o => o.assignments.every(a => !(a.kind === 'merge' && a.cid === '1' && a.host === '3'))));
+  check(ctx, { A: 'all' }, r2);
+});
+
+test('no option ever sends children home or brings in an outside teacher', () => {
+  const ctx = school(5);
+  for (const t of Object.keys(ctx.teachers)) for (const o of Engine.planDay(ctx, DATE, { [t]: 'all' }).options)
+    for (const a of o.assignments) assert.ok(['sub', 'merge', 'none'].includes(a.kind) && (a.kind !== 'sub' || ctx.teachers[a.tid]));
 });
 
 /* ---------- several absences, part days, closed classes ---------- */
@@ -315,12 +340,20 @@ test('the checker really catches rule breaks (it is not a rubber stamp)', () => 
   assert.ok(sub);
 });
 
-test('the 3 options are different in kind, not just a swapped teacher (zero-slack school)', () => {
-  const ctx = school(1), away = { T0: 'all' };
+test('the options are different in kind, not just a swapped teacher', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'hindi', 'pt', 'activity']),
+    teachers: { A: teach('A', ['maths']), F: teach('F', ['maths']), B: teach('B', ['pt']), C: teach('C', ['activity']), D: teach('D', ['hindi']) },
+    classes: { 1: cls('1', 10), 2: cls('2', 10), 3: cls('3', 10), 4: cls('4', 10) },
+    mergeRules: { ...FLEX },
+    live: { 1: { '0-1': cell('pt', 'B') }, 2: { '0-1': cell('maths', 'A') }, 3: { '0-1': cell('activity', 'C') }, 4: { '0-1': cell('hindi', 'D') } },
+  });
+  const away = { A: 'all' };
   const r = Engine.planDay(ctx, DATE, away);
   assert.ok(r.options.length >= 2);
   const kinds = r.options.map(o => JSON.stringify([o.stats.delivered, o.stats.supervised, o.stats.replaced, o.stats.released]));
   assert.ok(new Set(kinds).size >= 2, kinds.join(' / '));
   assert.match(r.options[0].label, /^Recommended/);
+  assert.equal(r.options[0].assignments[0].tid, 'F');
   check(ctx, away, r);
 });
