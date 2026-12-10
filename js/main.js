@@ -160,6 +160,17 @@ const A={
   'away-open':awayOpen,
   'standby-run':()=>{S.ui.standby=true;render()},
   'whatif':d=>{S.ui.whatif=d.k;render()},
+  'plan-use':async d=>{const date=d.d,i=+d.i;let r;try{r=absencePlan(date,engineAway(date))}catch(e){toast('Could not work this out again. Please try once more.','err');return}
+    const o=r.options[i];if(!o||(r.checked[i]&&r.checked[i].length)||o.assignments.some(a=>a.kind==='merge')){toast('This arrangement cannot be saved.','err');return}
+    const absent={};for(const x of r.impact)absent[x.cid+'|'+x.p]=x.tid;
+    const rows=[];
+    for(const a of o.assignments){
+      if(a.kind==='sub')for(const c of a.classes)rows.push({date,cid:c,p:a.p,absent:absent[c+'|'+a.p]||a.from||'',sub:a.tid,self:false,subj:a.sid||'',r:''});
+      else if(a.kind==='none')rows.push({date,cid:a.cid,p:a.p,absent:absent[a.cid+'|'+a.p]||a.from||'',sub:'',self:true,subj:a.sid||'',r:''})}
+    const nSelf=rows.filter(x=>x.self).length;
+    confirmBox('Use this arrangement?',`${plural(rows.length,'period')} will be saved for ${niceDate(date)}${nSelf?` (${plural(nSelf,'period')} as self-study)`:''}. Teachers will see their extra periods on their phone. You can change any of them afterwards.`,'Use it',async()=>{
+      for(const x of rows)S.d.covers[`${x.date}_${x.cid}_${x.p}`]=x;render();
+      if((await call('slotify_set_covers',{p_rows:rows})).ok)toast(`Saved ${plural(rows.length,'period')}.`)},false)},
   'whatif-clear':()=>{S.ui.whatif=null;render()},
   'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=fv('part'),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
     const ds=schoolDaysBetween(from,to);if(!ds.length){toast('No school days in those dates.','err');return}closeModal();
@@ -259,7 +270,7 @@ const A={
   'merge-edit':d=>mergeOpen(d.k),
   'merge-save':async()=>{const sid=fv('_sid')||fv('subj');if(!sid)return;const any=!!fv('anycls');const cls=any?[]:fvAll('cls');
     if(!any&&!cls.length){toast('Tick "Any class" or choose at least one class.','err');return}
-    const max=+fv('max')||0;closeModal();if((await call('slotify_save_merge_rule',{p_subject:sid,p_classes:cls,p_max:max,p_note:fv('note')})).ok)toast('Rule saved.')},
+    const max=+fv('max')||0;closeModal();if((await call('slotify_save_merge_rule',{p_subject:sid,p_classes:cls,p_max:max,p_note:fv('note'),p_gap:fv('gap')===''||fv('gap')==null?null:+fv('gap')})).ok)toast('Rule saved.')},
   'merge-del':()=>{const sid=fv('_sid');confirmBox('Remove this rule?','Slotify will stop suggesting that classes join for this subject.','Remove',()=>call('slotify_delete_merge_rule',{p_subject:sid}))},
   'dc-go':d=>{const g=d.g;if(g==='people'){S.ui.tab='people'}else if(g==='timetable'){S.ui.tab='timetable';S.ui.view='class';S.ui.src='draft'}else S.ui.tab='setup';
     window.scrollTo(0,0);render();if(g.startsWith('sec-'))setTimeout(()=>document.getElementById(g)?.scrollIntoView({behavior:'smooth',block:'start'}),60)},

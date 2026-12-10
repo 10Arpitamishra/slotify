@@ -26,6 +26,15 @@ function requirements(ctx,src){
     for(const key of Object.keys(m).sort()){const [s,t]=key.split('|');for(let i=0;i<m[key];i++)lessons.push({c,s,t})}}
   return lessons;
 }
+/* subjects the school holds only at certain times (e.g. PT and Activity on Saturday, Revision in the last period):
+   a lesson of such a subject may only sit where that subject already sits in the timetable it was read from */
+function pinsOf(ctx,src){
+  const pins={};
+  for(const sid of Object.keys(ctx.mergeRules||{})){const r=ctx.mergeRules[sid];if(r&&r.classes&&r.classes.length)continue;
+    const set={};for(const c in src||{})for(const k in src[c]){const x=src[c][k];if(x&&x.s===sid)set[k]=1}
+    if(Object.keys(set).length)pins[sid]=Object.keys(set)}
+  return pins;
+}
 function slotsOf(ctx){const out=[];for(let d=0;d<ctx.days.length;d++)for(let p=1;p<=ctx.nPeriods(d);p++)out.push({d,p});return out}
 
 /* can class a sit with neighbour b in a lesson of subject s? (rule, neighbours only, room) — reuses the absence engine's own test */
@@ -55,9 +64,17 @@ function generate(ctx,lessons,opt){
   // slot of each lesson; at[c][slot] = lesson index or -1
   const slotOf=new Array(N).fill(-1);const at=cids.map(()=>new Array(S).fill(-1));
   const byClass=cids.map(()=>[]);lessons.forEach((l,i)=>byClass[ci[l.c]].push(i));
+  const pins=opt.pins||{};
+  const allowed=lessons.map(l=>{const k=pins[l.s];if(!k)return null;const set=new Set();slots.forEach((x,i)=>{if(k.includes(x.d+'-'+x.p))set.add(i)});return set});
+  const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
   for(const c of cids){const ls=byClass[ci[c]];if(ls.length>S)throw new Error('class '+c+' has more lessons than periods');
-    const order=[...Array(S).keys()];for(let i=S-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
-    ls.forEach((li,k)=>{slotOf[li]=order[k];at[ci[c]][order[k]]=li})}
+    const free=new Set([...Array(S).keys()]);
+    for(const li of ls.filter(i=>allowed[i])){const opts=shuffle([...allowed[li]].filter(x=>free.has(x)));
+      if(!opts.length)throw new Error('class '+c+' has more '+lessons[li].s+' lessons than the periods it is held in');
+      slotOf[li]=opts[0];at[ci[c]][opts[0]]=li;free.delete(opts[0])}
+    const order=shuffle([...free]);
+    ls.filter(i=>!allowed[i]).forEach((li,k)=>{slotOf[li]=order[k];at[ci[c]][order[k]]=li})}
+  const canMove=(c,a,b)=>{const la=at[c][a],lb=at[c][b];return(la<0||!allowed[la]||allowed[la].has(b))&&(lb<0||!allowed[lb]||allowed[lb].has(a))};
   const occ=tids.map(()=>new Array(S).fill(0));
   const tOf=lessons.map(l=>l.t?ti[l.t]:-1);
   for(let i=0;i<N;i++)if(tOf[i]>=0)occ[tOf[i]][slotOf[i]]++;
@@ -107,14 +124,14 @@ function generate(ctx,lessons,opt){
     const cand=[];for(let i=0;i<N;i++)if(tOf[i]===t&&slotOf[i]===s)cand.push(i);
     const li=cand[Math.floor(rnd()*cand.length)];const c=ci[lessons[li].c];
     let best=-1,bestD=1e9;
-    for(let tries=0;tries<12;tries++){const b=Math.floor(rnd()*S);if(b===s)continue;const before=clashes();move(c,s,b);const d=clashes()-before;move(c,s,b);
+    for(let tries=0;tries<12;tries++){const b=Math.floor(rnd()*S);if(b===s||!canMove(c,s,b))continue;const before=clashes();move(c,s,b);const d=clashes()-before;move(c,s,b);
       const score=d+rnd()*0.5;if(score<bestD){bestD=score;best=b}}
     if(best>=0){const before=clashes();move(c,s,best);if(clashes()>before&&rnd()>0.1)move(c,s,best)}
   }
   if(clashes()>0)return null;
   let cur=total();const iters=opt.iterations||30000;let T=opt.temp==null?3:opt.temp;
   for(let it=0;it<iters;it++){
-    const c=Math.floor(rnd()*cids.length),a=Math.floor(rnd()*S),b=Math.floor(rnd()*S);if(a===b||(at[c][a]<0&&at[c][b]<0))continue;
+    const c=Math.floor(rnd()*cids.length),a=Math.floor(rnd()*S),b=Math.floor(rnd()*S);if(a===b||(at[c][a]<0&&at[c][b]<0)||!canMove(c,a,b))continue;
     move(c,a,b);
     if(clashes()>0){move(c,a,b);continue}
     const nx=total(),dlt=nx-cur;
@@ -127,12 +144,13 @@ function generate(ctx,lessons,opt){
 }
 
 /* ---------- the independent checker: a timetable is only offered if this finds nothing wrong ---------- */
-function validate(ctx,lessons,cells){
+function validate(ctx,lessons,cells,pins){
   const errs=[];const want={},got={};
   for(const l of lessons){const k=l.c+'|'+l.s+'|'+l.t;want[k]=(want[k]||0)+1}
   const teacherAt={};
   for(const c in cells)for(const k in cells[c]){const x=cells[c][k];const [d,p]=k.split('-').map(Number);
     if(!(d>=0&&d<ctx.days.length&&p>=1&&p<=ctx.nPeriods(d)))errs.push(`${c} ${k}: no such period`);
+    if(pins&&pins[x.s]&&!pins[x.s].includes(k))errs.push(`${c} ${k}: ${x.s} is only held at its usual times`);
     const key=c+'|'+x.s+'|'+x.t;got[key]=(got[key]||0)+1;
     if(x.t){const tk=x.t+'@'+k;if(teacherAt[tk])errs.push(`${x.t} is in two classes at ${k}`);teacherAt[tk]=1}}
   for(const k in want)if(got[k]!==want[k])errs.push(`lesson count differs for ${k}: wanted ${want[k]}, got ${got[k]||0}`);
@@ -157,11 +175,11 @@ function alternatives(ctx,lessons,opt){
     ['Easiest to cover when someone is away',{seed:base+1,weights:{cover:9}}],
     ['Most even days for classes and teachers',{seed:base+2,weights:{dup:12,run:3,cover:1}}]];
   const out=[];
-  for(const [name,p] of profiles){const g=generate(ctx,lessons,{...p,iterations:opt.iterations});if(!g)continue;
-    const errs=validate(ctx,lessons,g.cells);if(errs.length)continue;
+  for(const [name,p] of profiles){const g=generate(ctx,lessons,{...p,iterations:opt.iterations,pins:opt.pins});if(!g)continue;
+    const errs=validate(ctx,lessons,g.cells,opt.pins);if(errs.length)continue;
     out.push({name,cells:g.cells,soft:g.soft,coverableProxy:g.coverableProxy,errors:errs,coverage:opt.measure===false?null:coverage(ctx,g.cells)})}
   return out;
 }
 
-return{requirements,generate,validate,coverage,alternatives,slotsOf};
+return{requirements,pinsOf,generate,validate,coverage,alternatives,slotsOf};
 });

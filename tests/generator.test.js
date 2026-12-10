@@ -86,3 +86,37 @@ test('a class with more lessons than periods is refused, not silently cut', () =
   const L = Gen.requirements(ctx, live); L.push({ c: '1', s: 'maths', t: 'T0' }); L.push({ c: '1', s: 'maths', t: 'T0' });
   assert.throws(() => Gen.generate(ctx, L, { seed: 1, iterations: 10 }), /more lessons than periods/);
 });
+
+test('PT and Activity stay on Saturday and Revision stays in the last weekday period', () => {
+  const { ctx, live } = school();
+  const core = ['maths', 'hindi', 'english', 'sst', 'maths', 'english'];
+  const nC = 6, s = {};
+  for (let c = 0; c < nC; c++) s[c + 1] = {};
+  for (let d = 0; d < 6; d++) for (let p = 1; p <= (d === 5 ? 4 : 6); p++) for (let c = 0; c < nC; c++) {
+    const t = (c + d * 2 + p) % nC;
+    let cell = { s: core[t], t: 'T' + t, r: '' };
+    if (d === 5 && p === 2) cell = { s: 'pt', t: 'T' + t, r: '' };
+    if (d === 5 && p === 3) cell = { s: 'activity', t: 'T' + t, r: '' };
+    if (d < 5 && p === 6) cell = { s: 'revision', t: 'T' + t, r: '' };
+    s[c + 1][d + '-' + p] = cell;
+  }
+  const pins = Gen.pinsOf(ctx, s);
+  assert.deepEqual(pins.pt, ['5-2']);
+  assert.deepEqual(pins.activity, ['5-3']);
+  assert.equal(pins.revision.length, 5);
+  const L = Gen.requirements(ctx, s);
+  const alts = Gen.alternatives(ctx, L, { iterations: 4000, seed: 3, pins, measure: false });
+  assert.equal(alts.length, 3);
+  for (const a of alts) {
+    assert.deepEqual(Gen.validate(ctx, L, a.cells, pins), []);
+    for (const c in a.cells) for (const k in a.cells[c]) {
+      const x = a.cells[c][k];
+      if (x.s === 'pt') assert.equal(k, '5-2');
+      if (x.s === 'activity') assert.equal(k, '5-3');
+      if (x.s === 'revision') assert.match(k, /^[0-4]-6$/);
+    }
+  }
+  // the checker refuses a PT lesson moved to a weekday
+  const bad = JSON.parse(JSON.stringify(alts[0].cells)); const a = bad[1]['5-2']; bad[1]['5-2'] = bad[1]['0-1']; bad[1]['0-1'] = a;
+  assert.ok(Gen.validate(ctx, L, bad, pins).some(e => /usual times/.test(e)));
+});
