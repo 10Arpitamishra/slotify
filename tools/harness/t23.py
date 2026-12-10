@@ -1,0 +1,35 @@
+from e2e_lib import *
+import json
+def dlg(pg): return pg.locator('.modal,[role=dialog]').last
+with sync_playwright() as p:
+    b,pg,errs=start(p); login(pg)
+    pg.get_by_text('Timetable',exact=True).first.click(); pg.wait_for_timeout(700)
+    before=pg.evaluate("JSON.stringify(S.d.draft)")
+    pg.get_by_role('button',name='Suggest a timetable').click()
+    pg.wait_for_selector('text=Checked',timeout=60000); pg.wait_for_timeout(300)
+    print(dlg(pg).inner_text()[:900]); pg.screenshot(path='shots/23_gen.png')
+    dlg(pg).get_by_role('button',name='Use this one').first.click(); pg.wait_for_timeout(400)
+    print('CONFIRM:',dlg(pg).inner_text()[:300])
+    dlg(pg).get_by_role('button',name='Replace my draft').click(); pg.wait_for_timeout(5000)
+    after=pg.evaluate("JSON.stringify(S.d.draft)")
+    print('draft changed:',before!=after)
+    # same lessons: count per class/subject/teacher unchanged
+    cnt=lambda s:sorted(( c,x['s'],x['t']) for c,cells in json.loads(s).items() for x in cells.values())
+    print('same lessons:',cnt(before)==cnt(after))
+    pg.get_by_text('Timetable',exact=True).first.click(); pg.wait_for_timeout(500)
+    print('undo banner:', 'Your draft was replaced' in pg.inner_text('body'))
+    print('errors in draft after suggestion:',pg.evaluate("issues('draft').filter(i=>i.lvl==='err').length"))
+    pg.reload(); pg.wait_for_timeout(2000)
+    print('after reload matches (saved in database):',pg.evaluate("JSON.stringify(S.d.draft)")==after)
+    pg.evaluate("()=>{S.ui.draftUndo=null}")
+    # undo path: apply again, then put the old draft back
+    pg.get_by_text('Timetable',exact=True).first.click(); pg.wait_for_timeout(500)
+    orig=pg.evaluate("JSON.stringify(S.d.draft)")
+    pg.get_by_role('button',name='Suggest a timetable').click(); pg.wait_for_selector('text=Checked',timeout=60000)
+    dlg(pg).get_by_role('button',name='Use this one').nth(1).click(); pg.wait_for_timeout(300)
+    dlg(pg).get_by_role('button',name='Replace my draft').click(); pg.wait_for_timeout(5000)
+    pg.get_by_role('button',name='Put my old draft back').click(); pg.wait_for_timeout(5000)
+    pg.reload(); pg.wait_for_timeout(2000)
+    print('undo restored the old draft:',pg.evaluate("JSON.stringify(S.d.draft)")==orig)
+    print('live untouched (version):',pg.evaluate("S.d.meta&&S.d.meta.version"))
+    print('ERRORS',errs); b.close()

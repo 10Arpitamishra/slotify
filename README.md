@@ -136,6 +136,18 @@ On **Cover plan**, Slotify now shows the effect of every absence on the whole sc
 - **If someone is away** gives a ready answer for every teacher, so a message sent 30 minutes before school already has an arrangement waiting.
 - This is a **preview**. Nothing is saved or sent; choosing an arrangement comes with the approval step in a later release.
 
+## Suggest a yearly timetable
+
+On **Timetable → Suggest a timetable**, Slotify offers three alternatives built from your current draft (or the live timetable if the draft is empty). It never changes who teaches what or how many periods a class has; it only chooses *when* each lesson happens.
+
+- Every alternative is checked again by a separate checker: no teacher in two places, every lesson placed exactly once.
+- Goals it weighs: the same subject not twice on a day, teachers' daily limits and periods in a row, no sports after lunch (if you turned that rule on), and how many periods could be covered by joining neighbouring classes if a teacher is away.
+- Each alternative shows that last figure next to today's timetable. If rooms are too small for any two neighbouring classes to sit together, it says so instead of promising anything.
+- **Use this one** replaces your *draft* only. The live timetable does not change until you publish, and **Put my old draft back** undoes it.
+- The same data always gives the same answer.
+
+Classes may only join with a **neighbouring** class (for example 4 with 5, never 2 with 7), and only where *When classes may join* allows it.
+
 ## PIN slips
 
 **People & PINs → PIN slips** (or the *Hand out PIN slips* step). Pick a class (or everyone), select people, and press **Print or download slips**. Each slip has the school name, the person, class, School ID, first PIN and sign-in steps. Choose **Download PDF**, **Print slips** or **Copy for Excel**.
@@ -175,13 +187,14 @@ index.html            page shell
 config.js             Supabase URL + publishable key
 css/app.css           styles
 js/engine.js          absence engine: plain deterministic rules, also run by the tests
+js/generator.js       yearly timetable generator (3 alternatives, independently checked)
 js/core.js            helpers, state, timetable checks, cover logic
 js/api.js             calls to Supabase (/rest/v1/rpc/slotify_*), session, refresh
 js/admin.js           office screens
 js/roles.js           teacher and student screens
 js/main.js            sign-in, routing, actions, start-up
 js/importer.js        photo/PDF reading, roster parsing, import flow, PIN slip PDF
-tests/                node --test tests/importer.test.js tests/sql.test.js tests/engine.test.js
+tests/                node --test tests/importer.test.js tests/sql.test.js tests/engine.test.js tests/generator.test.js
 tools/harness/        local test database, API tests and browser tests (see its README)
 sw.js                 offline cache
 supabase/setup.sql    tables (schema `app`, RLS on, no grants) + slotify_* API functions
@@ -194,3 +207,13 @@ To try it locally: `python3 -m http.server` in this folder and open `http://loca
 ## License
 
 MIT — free to use, copy and change. See [LICENSE](LICENSE).
+
+
+## Phase 3 (rules, quieter warnings, saving a cover plan)
+
+- **Warnings:** the "N periods in a row" warning is gone (it can never be met with one subject per teacher and 7 periods). Clashes and "who can cover" remain.
+- **Where lessons sit:** the generator keeps PT and Activity on Saturday and Revision in the last weekday period, wherever the school already holds them.
+- **Rooms:** only PT needs the ground. Activity is in a classroom.
+- **Joining rules:** each rule can say how far apart classes may be (usual: neighbours only; Activity: any classes).
+- **Cover:** a teacher who already teaches that class that day is preferred. A period with nobody to cover is called self-study.
+- **Use this arrangement:** saves who covers each period (and self-study periods). Options that join classes stay preview-only until class-joining records exist.

@@ -12,7 +12,7 @@ DSN = "dbname=slotify_test user=postgres host=127.0.0.1 password=test"
 LOG = []
 
 def fn_args(cur, name):
-    cur.execute("""select p.proargnames, array(select format_type(t,null) from unnest(p.proargtypes) t), format_type(p.prorettype,null)
+    cur.execute("""select p.proargnames, array(select format_type(t,null) from unnest(p.proargtypes) t), format_type(p.prorettype,null), p.pronargdefaults
                      from pg_proc p join pg_namespace n on n.oid=p.pronamespace
                     where n.nspname='public' and p.proname=%s""", (name,))
     return cur.fetchall()
@@ -40,10 +40,12 @@ class H(SimpleHTTPRequestHandler):
         conn = psycopg2.connect(DSN); conn.autocommit = False
         try:
             cur = conn.cursor()
-            cands = [c for c in fn_args(cur, fn) if set(c[0] or []) == set(args.keys())]
+            # like PostgREST: every argument must be given, except trailing ones that have a default
+            cands = [c for c in fn_args(cur, fn) if set(args.keys()) <= set(c[0] or []) and set((c[0] or [])[:len(c[0] or [])-c[3]]) <= set(args.keys())]
             if not cands:
                 return self.reply(404, {'code': 'PGRST202', 'message': f'Could not find the function public.{fn}({", ".join(sorted(args))}) in the schema cache'})
-            names, types, rt = cands[0]; names = names or []
+            names, types, rt, _nd = cands[0]; names = names or []
+            types = [t for n, t in zip(names, types) if n in args]; names = [n for n in names if n in args]
             cur.execute('set local role anon')
             cur.execute("set local statement_timeout = '8s'")
             params = ', '.join(f'{n} => %s::{t}' for n, t in zip(names, types))

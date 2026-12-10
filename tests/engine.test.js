@@ -130,12 +130,37 @@ test('zero slack: two flexible lessons are joined to free a teacher who covers t
 });
 test('a core lesson is never released: with one flexible lesson and no room to join it, the day is not covered', () => {
   const ctx = zeroSlack();
-  ctx.live[2]['0-1'] = cell('maths', 'B'); // class 2 now core; only class 3 (Activity) is flexible
-  ctx.classes[3].strength = 25;           // joining it would be 35 in a room of 30
+  ctx.live[3]['0-1'] = cell('maths', 'C');   // class 3 is core
+  ctx.live[2]['0-1'] = cell('activity', 'B'); // class 2 (a neighbour of class 1) is the only flexible lesson
+  ctx.classes[2].strength = 25;               // joining it would be 35 in a room of 30
   const r = Engine.planDay(ctx, DATE, { A: 'all' });
   assert.equal(r.complete, false);
   assert.match(r.why[0], /only one flexible lesson/);
   assert.match(r.why[0], /35 students in a room for 30/);
+});
+
+test('only neighbouring classes may join: class 1 never sits with class 3, even if it would fit', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'pt']),
+    teachers: { A: teach('A', ['maths']), B: teach('B', ['pt']) },
+    classes: { 1: cls('1', 10), 3: cls('3', 10) },
+    mergeRules: { ...FLEX },
+    live: { 1: { '0-1': cell('maths', 'A') }, 3: { '0-1': cell('pt', 'B') } },
+  });
+  const r = Engine.planDay(ctx, DATE, { A: 'all' });
+  assert.equal(r.complete, false);
+  assert.match(r.why[0], /neighbouring/);
+  ctx.classes[2] = cls('2', 10); ctx.live[2] = { '0-1': cell('pt', 'B2') }; ctx.teachers.B2 = teach('B2', ['pt']);
+  const r2 = Engine.planDay(ctx, DATE, { A: 'all' });
+  assert.equal(r2.complete, true);
+  assert.ok(r2.options.every(o => o.assignments.every(a => !(a.kind === 'merge' && a.cid === '1' && a.host === '3'))));
+  check(ctx, { A: 'all' }, r2);
+});
+
+test('no option ever sends children home or brings in an outside teacher', () => {
+  const ctx = school(5);
+  for (const t of Object.keys(ctx.teachers)) for (const o of Engine.planDay(ctx, DATE, { [t]: 'all' }).options)
+    for (const a of o.assignments) assert.ok(['sub', 'merge', 'none'].includes(a.kind) && (a.kind !== 'sub' || ctx.teachers[a.tid]));
 });
 
 /* ---------- several absences, part days, closed classes ---------- */
@@ -315,12 +340,78 @@ test('the checker really catches rule breaks (it is not a rubber stamp)', () => 
   assert.ok(sub);
 });
 
-test('the 3 options are different in kind, not just a swapped teacher (zero-slack school)', () => {
-  const ctx = school(1), away = { T0: 'all' };
+test('the options are different in kind, not just a swapped teacher', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'hindi', 'pt', 'activity']),
+    teachers: { A: teach('A', ['maths']), F: teach('F', ['maths']), B: teach('B', ['pt']), C: teach('C', ['activity']), D: teach('D', ['hindi']) },
+    classes: { 1: cls('1', 10), 2: cls('2', 10), 3: cls('3', 10), 4: cls('4', 10) },
+    mergeRules: { ...FLEX },
+    live: { 1: { '0-1': cell('pt', 'B') }, 2: { '0-1': cell('maths', 'A') }, 3: { '0-1': cell('activity', 'C') }, 4: { '0-1': cell('hindi', 'D') } },
+  });
+  const away = { A: 'all' };
   const r = Engine.planDay(ctx, DATE, away);
   assert.ok(r.options.length >= 2);
   const kinds = r.options.map(o => JSON.stringify([o.stats.delivered, o.stats.supervised, o.stats.replaced, o.stats.released]));
   assert.ok(new Set(kinds).size >= 2, kinds.join(' / '));
   assert.match(r.options[0].label, /^Recommended/);
+  assert.equal(r.options[0].assignments[0].tid, 'F');
   check(ctx, away, r);
+});
+
+/* ---------- continuity: the teacher already in that class is the natural cover ---------- */
+test('a free teacher who taught the class just before takes the next period (Hindi teacher, class 5, P3 then P4)', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'hindi', 'english']),
+    teachers: { A: teach('A', ['maths']), H: teach('H', ['hindi']), E: teach('E', ['english']) },
+    classes: { 5: cls('5', 20), 6: cls('6', 20) },
+    live: { 5: { '0-1': cell('hindi', 'H'), '0-2': cell('maths', 'A') }, 6: { '0-1': cell('english', 'E') } },
+  });
+  // H taught class 5 in P1 and is free in P2; E is free in P2 too, but did not teach class 5
+  const r = Engine.planDay(ctx, DATE, { A: { periods: [2] } });
+  assert.equal(r.complete, true);
+  assert.equal(r.options[0].assignments[0].tid, 'H');
+  check(ctx, { A: { periods: [2] } }, r);
+});
+
+test('a teacher who taught the class earlier in the day takes the second half too', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'hindi', 'english']),
+    teachers: { A: teach('A', ['maths']), H: teach('H', ['hindi']), E: teach('E', ['english']) },
+    classes: { 5: cls('5', 20) },
+    nPeriods: () => 4,
+    live: { 5: { '0-1': cell('hindi', 'H'), '0-2': cell('english', 'E'), '0-3': cell('maths', 'A'), '0-4': cell('maths', 'A') } },
+  });
+  const away = { A: { periods: [3, 4] } };
+  const r = Engine.planDay(ctx, DATE, away);
+  assert.equal(r.complete, true);
+  // H taught class 5 earlier that day, E also did. Either can cover, but the same one covers both periods or the load is shared; both are valid.
+  check(ctx, away, r);
+  assert.ok(r.options[0].assignments.every(a => ['H', 'E'].includes(a.tid)));
+});
+
+test('a merge rule can set its own grade gap: Activity may seat a junior with a senior, Revision may not', () => {
+  const mk = gap => ctxOf({
+    subjects: subj(['maths', 'activity']),
+    teachers: { A: teach('A', ['maths']), B: teach('B', ['activity']) },
+    classes: { 1: cls('1', 10), 5: cls('5', 10) },
+    mergeRules: { activity: { classes: [], max: 0, gap } },
+    live: { 1: { '0-1': cell('maths', 'A') }, 5: { '0-1': cell('activity', 'B') } },
+  });
+  assert.equal(Engine.planDay(mk(99), DATE, { A: 'all' }).complete, true);
+  assert.equal(Engine.planDay(mk(null), DATE, { A: 'all' }).complete, false);
+  assert.equal(Engine.planDay(mk(1), DATE, { A: 'all' }).complete, false);
+});
+
+test('when no teacher can be spared the period is called self-study, in plain words', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths']),
+    teachers: { A: teach('A', ['maths']) },
+    classes: { 1: cls('1', 10) },
+    live: { 1: { '0-1': cell('maths', 'A') } },
+  });
+  const r = Engine.planDay(ctx, DATE, { A: 'all' });
+  assert.equal(r.complete, false);
+  assert.match(r.options[0].lines[0], /self-study/);
+  assert.match(r.options[0].label, /self-study/);
+  assert.doesNotMatch(r.options[0].lines.join(' '), /no valid cover/);
 });

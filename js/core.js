@@ -125,10 +125,8 @@ function issues(src){
       if(empty.length&&empty.length<nPeriods(di))add('info','empty',cid,di+'-'+empty[0],{msg:`${plural(empty.length,'empty period')} on ${DAYFULL[days()[di]]} (${empty.map(x=>'P'+x).join(', ')})`,why:'Students will see these as free periods.',check:'Are these meant to be free periods?',fix:'Tap the period to add a subject and teacher, or leave it free.'})}
   }
   for(const tid of teacherIds())for(let di=0;di<days().length;di++){const list=teacherDay(src,tid,di);if(!list.length)continue;
-    const maxDay=+T(tid).maxPerDay||+p.maxPerDay||0,maxRow=+p.maxInRow||0;
+    const maxDay=+T(tid).maxPerDay||+p.maxPerDay||0;
     if(maxDay&&list.length>maxDay)add('warn','max_day',list[0].cid,di+'-'+list[0].p,{msg:`${tName(tid)} has ${list.length} periods on ${DAYFULL[days()[di]]} (limit ${maxDay})`,why:'More periods than your daily limit can tire the teacher.',check:`Can another teacher take one of ${tName(tid)}'s periods that day?`,fix:'Give one period to another teacher, or change the limit in School setup.'});
-    if(maxRow){let run=1,best=1,at=list[0];for(let i=1;i<list.length;i++){run=(list[i].p===list[i-1].p+1&&list[i-1].p!==lunchAfter())?run+1:1;if(run>best){best=run;at=list[i]}}
-      if(best>maxRow)add('warn','max_row',at.cid,di+'-'+at.p,{msg:`${tName(tid)} teaches ${best} periods in a row on ${DAYFULL[days()[di]]} (limit ${maxRow})`,why:'Your rule asks for a break after this many periods in a row.',check:'Can one of these periods move?',fix:'Swap one period with a free one, or change the limit in School setup.'});}
   }
   for(const i of out)if(i.group)i.groupSize=elig[i.group].length;
   return out;
@@ -239,11 +237,13 @@ function engineCtx(){
     classes:pick(d.classes,c=>({name:c.name,strength:+c.strength||0,ct:c.ct||''})),
     subjects:pick(d.subjects,s=>({name:s.name,kind:s.kind,open:!!s.open})),
     rooms:pick(d.rooms,r=>({name:r.name,type:r.type,capacity:+r.capacity||0,shared:!!r.shared,home:r.home||''})),
-    live:d.live||{},mergeRules:pick(d.mergeRules,r=>({classes:r.classes||[],max:+r.max||0})),
-    rules:{maxPerDay:+(P()&&P().maxPerDay)||0,maxInRow:+(P()&&P().maxInRow)||0},defaultRoomCapacity:30,
+    live:d.live||{},mergeRules:pick(d.mergeRules,r=>({classes:r.classes||[],max:+r.max||0,gap:r.gap==null?null:+r.gap})),
+    rules:{maxPerDay:+(P()&&P().maxPerDay)||0,maxInRow:0},defaultRoomCapacity:30,
     covers:Object.values(d.covers||{}).filter(c=>c.sub).map(c=>({date:c.date,cid:c.cid,p:+c.p,sub:c.sub})),
-    classOut:(date,cid)=>!!classOut(date,cid),closedOn:date=>!!closedOn(date)};
+    classOut:(date,cid)=>!!classOut(date,cid),closedOn:date=>!!closedOn(date),maxGradeGap:1};
 }
+/* the yearly timetable generator uses the same school facts; PT and Activity are the lessons that can be joined in a shared space */
+function genCtx(){const c=engineCtx();c.lunchAfter=lunchAfter();c.venueSubjects=Object.keys(S.d.subjects||{}).filter(k=>S.d.subjects[k].kind==='sports');return c}
 /* who is away on a date, in the engine's form: 'all' or a list of periods */
 function engineAway(date,only){
   const m={},aw=awayOn(date);

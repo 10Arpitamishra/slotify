@@ -101,6 +101,8 @@ create table if not exists app.merge_rules(
   max_group int check (max_group is null or max_group > 0),
   note text not null default '',
   updated_at timestamptz not null default now(), updated_by text);
+-- how far apart (in class number) two classes may be and still sit together for this subject. null = the school's default (neighbours only); 99 = any classes (e.g. Activity)
+alter table app.merge_rules add column if not exists max_gap int check (max_gap is null or max_gap >= 0);
 
 -- who changed what, and when. Never edited, only added to.
 create table if not exists app.audit(
@@ -381,7 +383,7 @@ begin
       'versions', (select coalesce(jsonb_agg(jsonb_build_object('version',v.version,'at',v.at,'note',v.note,'saved',v.snapshot is not null,
                      'by',coalesce(p.name, v.by)) order by v.version desc), '[]')
                      from (select * from app.versions order by version desc limit 30) v left join app.people p on p.id = v.by),
-      'mergeRules', (select coalesce(jsonb_object_agg(subject_id, jsonb_build_object('classes', to_jsonb(classes), 'max', max_group, 'note', note)), '{}') from app.merge_rules),
+      'mergeRules', (select coalesce(jsonb_object_agg(subject_id, jsonb_build_object('classes', to_jsonb(classes), 'max', max_group, 'note', note, 'gap', max_gap)), '{}') from app.merge_rules),
       'audit', (select coalesce(jsonb_agg(jsonb_build_object('id',a.id,'at',a.at,'by',coalesce(p.name,a.by,'—'),'action',a.action,'target',coalesce(a.target,''),'detail',a.detail) order by a.id desc), '[]')
                   from (select * from app.audit order by id desc limit 60) a left join app.people p on p.id = a.by));
   end if;
@@ -733,18 +735,20 @@ end $$;
 
 -- ------------------------------------------------------------ Phase 1: when may classes join
 -- p_classes: ["1","2","3"] or [] for any class. p_max: most students together, 0 or empty = the room's limit.
-create or replace function public.slotify_save_merge_rule(p_token text, p_subject text, p_classes jsonb, p_max int, p_note text) returns void
+drop function if exists public.slotify_save_merge_rule(text, text, jsonb, integer, text);
+create or replace function public.slotify_save_merge_rule(p_token text, p_subject text, p_classes jsonb, p_max int, p_note text, p_gap int default null) returns void
 language plpgsql security definer set search_path = app, extensions as $$
 declare cl text[] := app.txt_array(p_classes);
 begin
   perform app.admin(p_token);
   if not exists (select 1 from app.subjects where id = p_subject) then raise exception 'not_found'; end if;
   if exists (select 1 from unnest(cl) x where not exists (select 1 from app.classes where id = x)) then raise exception 'not_found'; end if;
-  insert into app.merge_rules(subject_id, classes, max_group, note, updated_by)
-  values (p_subject, cl, nullif(p_max, 0), left(coalesce(p_note,''), 200), (select person_id from app.sessions where token_hash = app.hash(p_token)))
+  if p_gap is not null and (p_gap < 0 or p_gap > 99) then raise exception 'bad_name'; end if;
+  insert into app.merge_rules(subject_id, classes, max_group, note, max_gap, updated_by)
+  values (p_subject, cl, nullif(p_max, 0), left(coalesce(p_note,''), 200), p_gap, (select person_id from app.sessions where token_hash = app.hash(p_token)))
   on conflict (subject_id) do update set classes = excluded.classes, max_group = excluded.max_group, note = excluded.note,
-    updated_at = now(), updated_by = excluded.updated_by;
-  perform app.log_t(p_token, 'merge_rule_save', p_subject, jsonb_build_object('classes', cl, 'max', nullif(p_max, 0)));
+    max_gap = excluded.max_gap, updated_at = now(), updated_by = excluded.updated_by;
+  perform app.log_t(p_token, 'merge_rule_save', p_subject, jsonb_build_object('classes', cl, 'max', nullif(p_max, 0), 'gap', p_gap));
   perform app.bump();
 end $$;
 
