@@ -137,6 +137,7 @@ const A={
     const val=(v.s||v.t)?v:null;const patch={[e.k]:val};if(dbl){const [di,p]=e.k.split('-');patch[di+'-'+(+p+1)]=val}
     if(await saveCells(e.cid,patch))toast(afterSaveMsg(e.cid,e.k))},
   'cell-clear':async()=>{const e=S.cellEdit;closeModal();await saveCells(e.cid,{[e.k]:null})},
+  'gen-open':genOpen,'gen-use':d=>confirmBox('Put this timetable in your draft?','This replaces your current draft with the suggested times. The live timetable does not change until you publish, and you can put your old draft back straight afterwards.','Replace my draft',()=>genApply(+d.k),false),'gen-undo':genUndo,
   'pub-open':pubOpen,'pub-go':()=>pubGo(),'ver-open':verOpen,
   'pub-step':d=>{if(!S.pub)return;if(S.pub.step==='confirm')S.pub.note=fv('note');S.pub.step=d.v;S.pub.err=null;pubDraw()},
   'pub-close':()=>{S.pub=null;closeModal()},
@@ -157,6 +158,24 @@ const A={
   'imp-apply':async()=>{const r=S.imp;if(!r)return;closeModal();let ok=true;for(const cid in r.cells)ok=(await saveCells(cid,r.cells[cid]))&&ok;if(ok)toast(`${plural(r.okRows,'period')} put into the draft. Check, then publish.`)},
   /* cover */
   'away-open':awayOpen,
+  'standby-run':()=>{S.ui.standby=true;render()},
+  'whatif':d=>{S.ui.whatif=d.k;render()},
+  'plan-use':async d=>{const date=d.d,i=+d.i;let r;try{r=absencePlan(date,engineAway(date))}catch(e){toast('Could not work this out again. Please try once more.','err');return}
+    const o=r.options[i];if(!o||(r.checked[i]&&r.checked[i].length)){toast('This arrangement cannot be saved.','err');return}
+    const absent={};for(const x of r.impact)absent[x.cid+'|'+x.p]=x.tid;
+    const di=dayIdx(date),rows=[],merges=[];
+    for(const a of o.assignments){
+      if(a.kind==='sub')for(const c of a.classes)rows.push({date,cid:c,p:a.p,absent:absent[c+'|'+a.p]||a.from||'',sub:a.tid,self:false,subj:a.sid||'',r:''});
+      else if(a.kind==='none')rows.push({date,cid:a.cid,p:a.p,absent:absent[a.cid+'|'+a.p]||a.from||'',sub:'',self:true,subj:a.sid||'',r:''});
+      else if(a.kind==='merge'){const own=(cellsOf('live',a.cid)[di+'-'+a.p])||{};
+        merges.push({cid:a.cid,host:a.host,p:a.p,hs:a.hostSid||'',ht:a.hostTid||'',gs:a.released?(own.s||''):(a.sid||own.s||''),absent:a.released?(own.t||''):(absent[a.cid+'|'+a.p]||a.from||''),freed:a.released?(a.freed||''):'',lesson:a.lesson==='delivered'?'delivered':'replaced'})}}
+    const nSelf=rows.filter(x=>x.self).length;
+    confirmBox('Use this arrangement?',`${plural(rows.length,'period')} will be saved for ${niceDate(date)}${nSelf?` (${plural(nSelf,'period')} as self-study)`:''}${merges.length?` and ${plural(merges.length,'class','classes')} will join another class`:''}. Teachers and students will see it on their phone. You can change or cancel any of it afterwards.`,'Use it',async()=>{
+      for(const x of rows)S.d.covers[`${x.date}_${x.cid}_${x.p}`]=x;render();
+      if((await call('slotify_apply_plan',{p_date:date,p_covers:rows,p_merges:merges})).ok)toast(`Saved ${plural(rows.length,'period')}${merges.length?` and ${plural(merges.length,'join')}`:''}.`)},false)},
+  'merge-cancel':d=>confirmBox('Cancel this join?','The class goes back to its own lesson. Any cover you saved stays as it is, so check it afterwards.','Cancel the join',()=>call('slotify_cancel_merge',{p_id:d.id})),
+  'missed-set':async d=>{if((await call('slotify_set_missed',{p_id:d.id,p_status:d.st,p_note:'',p_made_up_on:d.st==='made_up'?today():null})).ok)toast(d.st==='made_up'?'Marked as made up.':'Marked as not needed.')},
+  'whatif-clear':()=>{S.ui.whatif=null;render()},
   'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=fv('part'),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
     const ds=schoolDaysBetween(from,to);if(!ds.length){toast('No school days in those dates.','err');return}closeModal();
     if((await call('slotify_set_absences',{p_teacher:tid,p_dates:ds,p_part:part,p_why:why})).ok)toast(`${tName(tid)} marked away for ${plural(ds.length,'day')}.`)},
@@ -255,7 +274,7 @@ const A={
   'merge-edit':d=>mergeOpen(d.k),
   'merge-save':async()=>{const sid=fv('_sid')||fv('subj');if(!sid)return;const any=!!fv('anycls');const cls=any?[]:fvAll('cls');
     if(!any&&!cls.length){toast('Tick "Any class" or choose at least one class.','err');return}
-    const max=+fv('max')||0;closeModal();if((await call('slotify_save_merge_rule',{p_subject:sid,p_classes:cls,p_max:max,p_note:fv('note')})).ok)toast('Rule saved.')},
+    const max=+fv('max')||0;closeModal();if((await call('slotify_save_merge_rule',{p_subject:sid,p_classes:cls,p_max:max,p_note:fv('note'),p_gap:fv('gap')===''||fv('gap')==null?null:+fv('gap')})).ok)toast('Rule saved.')},
   'merge-del':()=>{const sid=fv('_sid');confirmBox('Remove this rule?','Slotify will stop suggesting that classes join for this subject.','Remove',()=>call('slotify_delete_merge_rule',{p_subject:sid}))},
   'dc-go':d=>{const g=d.g;if(g==='people'){S.ui.tab='people'}else if(g==='timetable'){S.ui.tab='timetable';S.ui.view='class';S.ui.src='draft'}else S.ui.tab='setup';
     window.scrollTo(0,0);render();if(g.startsWith('sec-'))setTimeout(()=>document.getElementById(g)?.scrollIntoView({behavior:'smooth',block:'start'}),60)},

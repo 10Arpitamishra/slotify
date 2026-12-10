@@ -94,7 +94,8 @@ function aTimetable(){
   if(S.ui.freeDay==null||S.ui.freeDay>=days().length)S.ui.freeDay=Math.max(0,dayIdx(today()));
   const chg=changedClasses();const iss=issues('draft');const errs=iss.filter(i=>i.lvl==='err'),warns=iss.filter(i=>i.lvl==='warn');const m=S.d.meta||{};
   let o=`<div class="top"><div><h1>Timetable</h1><p class="muted small">${m.version?`Live: version ${m.version}, published ${h(niceTime(m.at))}${m.by?' by '+h(m.by):''}.`:'Nothing published yet.'} ${chg.length?`<b>${plural(chg.length,'class','classes')}</b> changed in the draft.`:''}</p></div>
-  <div class="row wrap"><button class="btn sec" data-a="imp-open">${ic('paste')}Paste from Excel</button><button class="btn sec" data-a="ver-open">${ic('history')}Versions</button><button class="btn" data-a="pub-open">${ic('send')}Check and publish${chg.length?` (${chg.length})`:''}</button></div></div>`;
+  <div class="row wrap"><button class="btn sec" data-a="gen-open">${ic('swap')}Suggest a timetable</button><button class="btn sec" data-a="imp-open">${ic('paste')}Paste from Excel</button><button class="btn sec" data-a="ver-open">${ic('history')}Versions</button><button class="btn" data-a="pub-open">${ic('send')}Check and publish${chg.length?` (${chg.length})`:''}</button></div></div>`;
+  if(S.ui.draftUndo)o+=`<div class="banner amber">${ic('info')}<div><b>Your draft was replaced by a suggested timetable.</b> The live timetable has not changed. <button class="btn sec sm" data-a="gen-undo">Put my old draft back</button></div></div>`;
   if(m.version&&!chg.length)o+=`<div class="banner green">${ic('check')}<div><b>Published.</b> What teachers and students see matches your draft.</div></div>`;
   else if(chg.length)o+=`<div class="banner amber">${ic('info')}<div><b>${plural(chg.length,'class','classes')} changed — not published yet.</b> Teachers and students ${m.version?'still see the old version':'see nothing'} until you publish. ${errs.length?`Fix ${plural(errs.length,'problem')} marked “Must fix” first.`:''}</div></div>`;
   o+=`<div class="row wrap between">${seg('view',[['class','By class'],['teacher','By teacher'],['free',"Who's free"]],S.ui.view)}${seg('src',[['draft','Draft (you edit)'],['live','Live (everyone sees)']],S.ui.src)}</div>`;
@@ -112,6 +113,41 @@ function aTimetable(){
 }
 /* small coloured marker; the symbol makes it readable without colour too */
 const dotH=(lvl,extra='')=>`<span class="dot ${lvl} ${extra}" aria-hidden="true">${LVL[lvl].sym}</span>`;
+
+/* ----- yearly timetable suggestions: three checked alternatives; nothing changes until you choose one ----- */
+function genSource(){const has=src=>Object.values(S.d[src]||{}).some(c=>Object.values(c||{}).some(x=>x&&(x.s||x.t)));return has('draft')?'draft':has('live')?'live':null}
+function genOpen(){
+  const src=genSource();
+  if(!src){modal('Suggest a yearly timetable',`<p>Put at least one timetable in first (type it in, or paste it from Excel). Slotify keeps who teaches what and only decides <b>when</b>.</p>`,`<button class="btn" data-a="close">OK</button>`);return}
+  modal('Suggest a yearly timetable',`<p>Working it out from your ${src==='draft'?'draft':'live timetable'}… this takes a few seconds.</p>`,'',{nofocus:true});
+  setTimeout(()=>{try{
+    const ctx=genCtx(),cells=S.d[src],L=Generator.requirements(ctx,cells);
+    const alts=Generator.alternatives(ctx,L,{iterations:30000,seed:11,pins:Generator.pinsOf(ctx,cells)});
+    S.gen={src,alts,now:Generator.coverage(ctx,cells),lessons:L.length,ctx};genDraw()}catch(e){console.error(e);modal('Suggest a yearly timetable','<p>Could not work out a timetable. Please tell the Slotify helper.</p>','<button class="btn" data-a="close">OK</button>')}},60);
+}
+function genDraw(){
+  const g=S.gen;if(!g)return;const ids=classIds();
+  const sums=ids.slice(1).map((c,i)=>(+S.d.classes[c].strength||0)+(+S.d.classes[ids[i]].strength||0)).filter(Boolean);const minPair=sums.length?Math.min(...sums):0;
+  const shared=Object.values(S.d.rooms||{}).filter(r=>r.shared&&+r.capacity>0).map(r=>+r.capacity);const big=shared.length?Math.max(...shared):30;
+  let o=`<p>Same lessons, same teachers, same number of periods — only the <b>times</b> are suggested. Every timetable below was checked: no teacher in two places, every lesson placed once.</p>
+  <div class="banner">${ic('info')}<div><b>Today's timetable:</b> if a teacher is away, <b>${g.now.pct}%</b> of single periods could be covered by joining classes.${g.alts.every(a=>a.coverage.pct===0)?` <b>No timetable can change this yet</b>: the two neighbouring classes with the fewest students together have ${minPair}, and the largest space for PT and Activity holds ${big}. Check the room sizes under School setup.`:''}</div></div>`;
+  o+=g.alts.map((a,i)=>`<div class="plan-opt${i===0?' best':''}"><div class="row wrap between"><b>${h(a.name)}</b><span class="badge green">${ic('check')}Checked</span></div>
+    <div class="chips" style="margin-top:6px"><span class="badge">${plural(g.lessons,'lesson')} placed</span><span class="badge ${a.coverage.pct>g.now.pct?'green':'amber'}">${a.coverage.pct}% could be covered if a teacher is away</span></div>
+    <div class="row" style="margin-top:10px"><button class="btn sm" data-a="gen-use" data-k="${i}">Use this one</button></div></div>`).join('');
+  modal('Suggest a yearly timetable',o,`<button class="btn sec" data-a="close">Close</button>`,{wide:true,nofocus:true});
+}
+async function genApply(i){
+  const g=S.gen,a=g&&g.alts[i];if(!a)return;closeModal();
+  S.ui.draftUndo=clone(S.d.draft||{});let ok=true;
+  for(const cid of classIds()){const patch={};const old=cellsOf('draft',cid),nw=a.cells[cid]||{};
+    for(const k in old)if(!nw[k])patch[k]=null;for(const k in nw)patch[k]=nw[k];
+    if(Object.keys(patch).length)ok=(await saveCells(cid,patch))&&ok}
+  toast(ok?'Suggested timetable is in your draft. Look it over, then publish.':'Some classes could not be saved. Your old draft can be put back.',ok?undefined:'err');render();
+}
+async function genUndo(){const old=S.ui.draftUndo;if(!old)return;S.ui.draftUndo=null;let ok=true;
+  for(const cid of classIds()){const patch={};const cur=cellsOf('draft',cid),was=old[cid]||{};for(const k in cur)if(!was[k])patch[k]=null;for(const k in was)patch[k]=was[k];
+    if(Object.keys(patch).length)ok=(await saveCells(cid,patch))&&ok}
+  toast(ok?'Your old draft is back.':'Could not put everything back.',ok?undefined:'err');render()}
 function ttLegend(){return `<div class="legend" aria-label="What the markers mean">${['err','warn','info'].map(l=>`<span>${dotH(l,'inline')} <b>${LVL[l].name}</b> <span class="muted">— ${LVL[l].tag.toLowerCase()}</span></span>`).join('')}<span><span class="dot ok inline" aria-hidden="true">✓</span> <b>No marker</b> <span class="muted">— nothing to check</span></span><span class="muted">Tap a period with a marker to see the problem and fix it.</span></div>`}
 function issueRow(i){return `<div class="issue lvl-${i.lvl}">${dotH(i.lvl,'inline')}<div class="grow"><b>${h(issueWhere(i))}</b><div>${h(i.msg)}</div></div><button class="btn sec sm" data-a="goissue" data-c="${h(i.cid)}" data-k="${h(i.k)}">Fix this</button></div>`}
 function issueGroupRow(g){const i=g[0];return `<div class="issue lvl-${i.lvl}">${dotH(i.lvl,'inline')}<div class="grow"><b>${h(tName(i.t))} · ${h(sName(i.s))} — ${plural(g.length,'period')}</b><div>${h(i.msg)}: ${h(g.slice(0,4).map(issueWhere).join('; '))}${g.length>4?'…':''}</div></div><button class="btn sec sm" data-a="elig-review" data-g="${h(i.group)}">Review all ${g.length}</button></div>`}
@@ -281,7 +317,8 @@ function aCover(){
   const cn=coverNeeds(date);const ev=eventsOn(date).filter(e=>e.kind!=='duty');
   if(ev.length)o+=`<div class="banner">${ic('cal')}<div>${ev.map(e=>`<b>${h(e.title)}</b>${(e.classes||[]).length?' — '+h(e.classes.map(cName).join(', '))+' out':''}`).join('<br>')}</div></div>`;
   const ids=Object.keys(cn.away);
-  if(!ids.length)return o+`<div class="card"><div class="empty">${ic('check')}<p><b>Everyone is in.</b> Nothing to cover on ${h(niceDate(date))}.</p></div></div>`;
+  if(!ids.length)return o+`<div class="card"><div class="empty">${ic('check')}<p><b>Everyone is in.</b> Nothing to cover on ${h(niceDate(date))}.</p></div></div>`+joinsCard(date)+whatIfCard(date)+missedCard();
+  o+=planCard(date,engineAway(date),`Whole-school plan for ${niceDate(date)}`,true);
   o+=`<div class="row wrap between"><p><b>${cn.done} of ${cn.need}</b> periods covered.</p>${cn.need>cn.done?`<button class="btn sec" data-a="cover-auto">Fill the rest with the fairest choice</button>`:''}</div>`;
   for(const tid of ids){const info=cn.away[tid];const rows=cn.list.filter(x=>x.tid===tid);
     o+=`<section class="away"><header><div><b>${h(tName(tid))}</b> <span class="muted small">${h(info.why)} · ${PARTS[info.part]}</span> ${info.pending?'<span class="badge amber">Not approved yet</span>':''}</div><div class="row">${info.pending?`<button class="btn sm" data-a="req-approve" data-r="${h(info.rid)}">Approve</button>`:''}${info.id?`<button class="btn ghost sm" data-a="away-del" data-k="${h(info.id)}">Remove</button>`:''}</div></header>`;
@@ -294,6 +331,65 @@ function aCover(){
         o+=`<select data-ch="cover" data-id="${h(x.id)}" aria-label="Cover for ${h(cName(x.cid))} period ${x.p}">${opt('',cur?'— Remove cover —':'— Choose who covers —',!cur)}${opt('self','Self-study (no teacher)',cur&&cur.self)}${cur&&cur.sub&&!cand.find(c=>c.tid===cur.sub)?opt(cur.sub,tName(cur.sub),true):''}${cand.map((c,i)=>opt(c.tid,`${i<3?'★ ':''}${tName(c.tid)} — ${c.why.join(', ')}`,cur&&cur.sub===c.tid)).join('')}</select>${!cur&&!cand.length?'<div class="muted xs">Nobody is free this period.</div>':''}`}
       o+=`</div></div>`}
     o+=`</section>`}
+  return o+joinsCard(date)+whatIfCard(date)+missedCard();
+}
+
+/* ----- absence planner: whole-school effect and up to 3 ready arrangements (preview only, nothing is saved) ----- */
+const planChips=st=>[st.delivered?`<span class="badge green">${plural(st.delivered,'lesson')} taught</span>`:'',
+  st.supervised?`<span class="badge amber">${plural(st.supervised,'lesson')} supervised, not counted as taught</span>`:'',
+  st.replaced?`<span class="badge amber">${plural(st.replaced,'lesson')} to make up</span>`:'',
+  st.released?`<span class="badge">${plural(st.released,'other class','other classes')} joined to free a teacher</span>`:'',
+  st.unresolved?`<span class="badge amber">${plural(st.unresolved,'period')} of self-study</span>`:''].join(' ');
+function planOptions(r,use){
+  if(!r.options.length)return '';
+  return r.options.map((o,i)=>`<div class="plan-opt${i===0&&r.complete?' best':''}"><div class="row wrap between"><b>${h(o.label)}</b>${r.checked[i]&&r.checked[i].length?`<span class="badge red">Rule check failed</span>`:`<span class="badge green" title="An independent check re-tested this arrangement against every rule">${ic('check')}Rules checked</span>`}</div>
+    <div class="chips" style="margin-top:6px">${planChips(o.stats)}</div>
+    <ul>${o.lines.map(l=>`<li>${h(l)}</li>`).join('')}</ul>${use?planUse(r,o,i,use):''}${o.notes.length?`<p class="muted small" style="margin:8px 0 0">${o.notes.map(h).join('<br>')}</p>`:''}</div>`).join('');
+}
+/* the button that saves a chosen arrangement as real cover. Options that join classes stay preview-only until merge records exist. */
+function planUse(r,o,i,use){
+  if(r.checked[i]&&r.checked[i].length)return '';
+  const joins=o.assignments.filter(a=>a.kind==='merge'&&!a.released).length+o.assignments.filter(a=>a.kind==='merge'&&a.released).length;
+  return `<div class="row" style="margin-top:8px"><button class="btn sm" data-a="plan-use" data-d="${h(use.date)}" data-i="${i}">Use this arrangement</button><span class="muted xs">Saves who covers each period${joins?' and which classes join':''}. Teachers and students see it on their phone.</span></div>`;
+}
+function planCard(date,away,title,canUse){
+  let r;try{r=absencePlan(date,away)}catch(e){console.error(e);return `<div class="card"><p class="muted">Could not work out an arrangement for this day. Please tell the Slotify helper.</p></div>`}
+  const su=r.summary;if(!su)return '';
+  if(!r.impact.length)return `<div class="card"><h3>${h(title)}</h3><p class="muted">No lessons are affected.</p></div>`;
+  let o=`<section class="card plan"><h3>${h(title)}</h3>
+    <p><b>${plural(su.lessons,'lesson')}</b> in ${plural(su.classes,'class','classes')} need a teacher${su.flexible?` (${su.flexible} flexible, ${su.core} core)`:''}. At the busiest period ${plural(su.peakNeed,'class','classes')} need${su.peakNeed===1?'s':''} cover and <b>${su.peakFree}</b> teacher${su.peakFree===1?' is':'s are'} free.</p>`;
+  if(!Object.keys(S.d.mergeRules||{}).length)o+=`<p class="muted small">No joining rules are set yet, so no classes will be joined. Add them under School setup → When classes may join.</p>`;
+  const use=canUse?{date}:null;
+  if(r.complete)o+=`<p class="muted small">${canUse?'Nothing is saved until you press "Use this arrangement".':'Nothing below is saved or sent. These are ready-made choices to look at.'}</p>`+planOptions(r,use);
+  else{o+=`<div class="banner amber">${ic('alert')}<div><b>Not every period can have a teacher.</b> Every rule was tried, and Slotify will not invent one. For these periods no teacher is free and no class can be joined, so the class does self-study (work set for them, not a taught lesson):<ul style="margin:6px 0 0;padding-left:18px">${r.why.map(w=>`<li>${h(w)}</li>`).join('')}</ul></div></div>
+    <p class="muted small" style="margin-top:10px">The closest arrangement is below. You can save it, and those periods are recorded as self-study.</p>`+planOptions(r,use)}
+  return o+`</section>`;
+}
+/* classes that are joined on this date, and lessons the students did not get */
+function joinsCard(date){
+  const ms=(S.d.merges||[]).filter(m=>m.date===date&&m.status!=='cancelled');if(!ms.length)return '';
+  const byHost={};for(const m of ms)(byHost[m.host+'|'+m.p]||(byHost[m.host+'|'+m.p]=[])).push(m);
+  return `<section class="card"><h3 style="margin:0 0 6px">Classes joined on ${h(niceDate(date))}</h3><div class="col">${Object.values(byHost).sort((a,b)=>a[0].p-b[0].p).map(g=>{const m0=g[0];
+    return `<div class="issue"><div class="grow"><b>P${m0.p} · ${h(cName(m0.host))}</b> with ${h(tName(m0.ht))} (${h(sName(m0.hs))}) is joined by ${h(g.map(m=>cName(m.guest)).join(', '))}
+      <div class="muted xs">${g.some(m=>m.lesson==='replaced')?'Some of these classes miss their own lesson (tracked below).':'Every class keeps its own subject.'}</div></div>${g.map(m=>`<button class="btn sec sm" data-a="merge-cancel" data-id="${h(m.id)}">Cancel ${h(cName(m.guest))}</button>`).join('')}</div>`}).join('')}</div></section>`;
+}
+const MISSR={supervised:'Only supervised',self_study:'Self-study',merged:'Joined another lesson'};
+function missedCard(){
+  const list=(S.d.missed||[]).filter(x=>x.status==='open');
+  const done=(S.d.missed||[]).filter(x=>x.status!=='open').length;
+  if(!list.length&&!done)return '';
+  return `<section class="card" id="sec-missed"><h3 style="margin:0">Lessons to make up <span class="muted">(${list.length})</span></h3><p class="muted small" style="margin:2px 0 8px">Periods where the class did not get its own taught lesson. They stay here until you mark them made up or not needed.</p>
+   ${list.length?`<div class="scroll"><table class="tbl"><thead><tr><th>Date</th><th>Class</th><th>Period</th><th>Subject</th><th>Teacher</th><th>What happened</th><th></th></tr></thead><tbody>${list.map(x=>`<tr><td>${h(niceDate(x.date))}</td><td>${h(cName(x.cid))}</td><td>P${x.p}</td><td>${h(x.sid?sName(x.sid):'')}</td><td>${h(x.tid?tName(x.tid):'')}</td><td>${h(MISSR[x.reason]||x.reason)}</td><td style="text-align:right;white-space:nowrap"><button class="btn sm" data-a="missed-set" data-id="${h(x.id)}" data-st="made_up">Made up</button> <button class="btn sec sm" data-a="missed-set" data-id="${h(x.id)}" data-st="waived">Not needed</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Nothing is waiting.</p>'}
+   ${done?`<p class="muted xs" style="margin-top:8px">${plural(done,'earlier lesson')} already made up or marked not needed.</p>`:''}</section>`;
+}
+function whatIfCard(date){
+  let o=`<section class="card"><div class="row wrap between"><div><h3 style="margin:0">If someone is away</h3><p class="muted small" style="margin:2px 0 0">A ready answer for each teacher, so a late message ("I can't come") already has an arrangement waiting.</p></div>${S.ui.standby?'':`<button class="btn sec sm" data-a="standby-run">Check everyone</button>`}</div>`;
+  if(S.ui.standby){const ctx=engineCtx();let st;try{st=Engine.standby(ctx,date,teacherIds())}catch(e){console.error(e);st={}}
+    o+=`<div class="scroll"><table class="tbl"><thead><tr><th>Teacher</th><th>Lessons that day</th><th>Ready answer</th><th></th></tr></thead><tbody>${teacherIds().map(t=>{const x=st[t];if(!x)return '';
+      return `<tr><td>${h(tName(t))}</td><td>${x.lessons}</td><td>${!x.lessons?'<span class="muted">No lessons</span>':x.complete?`<span class="badge green">${ic('check')}Ready</span> <span class="muted small">${h(x.best?x.best.label:'')}</span>`:`<span class="badge red">Needs a decision</span>`}</td>
+      <td>${x.lessons?`<button class="btn sec sm" data-a="whatif" data-k="${h(t)}">Show</button>`:''}</td></tr>`}).join('')}</tbody></table></div>`}
+  o+=`</section>`;
+  if(S.ui.whatif&&T(S.ui.whatif))o+=planCard(date,{[S.ui.whatif]:'all'},`If ${tName(S.ui.whatif)} is away all day`)+`<div class="row" style="margin:-4px 0 12px"><button class="btn sec sm" data-a="whatif-clear">Close this</button></div>`;
   return o;
 }
 function awayOpen(){
@@ -440,7 +536,7 @@ function aSetup(){const p=P();
   o+=sec('classes','Classes','One row per section. The number of students comes from the student list under People & PINs, so it is always up to date.',['Class','Students (from the list)','Class teacher'],classIds().map(c=>{const x=S.d.classes[c];return `<tr><td class="b">${h(x.name)}</td><td>${h(x.strength||'')}</td><td>${h(x.ct?tName(x.ct):'')}</td><td style="text-align:right"><button class="btn ghost sm" data-a="ent-edit" data-e="classes" data-k="${h(c)}">Edit</button></td></tr>`}).join(''),classIds().length);
   o+=sec('rooms','Rooms, labs and grounds','Labs, the ground, a hall, and classrooms. Add a classroom with how many students it holds, so Slotify can check that joined classes fit.',['Room','Type','Holds','Used by'],roomIds().map(r=>{const x=S.d.rooms[r];return `<tr><td class="b">${h(x.name)}</td><td>${h(ROOMK[x.type]||'')}</td><td>${h(x.capacity||'')}</td><td>${x.shared?'Several classes at once':(x.home&&S.d.classes[x.home]?'Class '+h(S.d.classes[x.home].name):'')}</td><td style="text-align:right"><button class="btn ghost sm" data-a="ent-edit" data-e="rooms" data-k="${h(r)}">Edit</button></td></tr>`}).join(''),roomIds().length);
   const mr=S.d.mergeRules||{};const mrIds=Object.keys(mr).filter(x=>SUB(x)).sort((a,b)=>sName(a).localeCompare(sName(b)));
-  o+=`<section class="card col g3" id="sec-merge"><div class="row between wrap"><div><h2>When classes may join <span class="muted">(${mrIds.length})</span></h2><p class="muted small">If a teacher is away and nobody is free, Slotify can suggest joining classes for one period. Say here which subjects allow it and which classes may join. Slotify also checks that the room is big enough.</p></div><button class="btn sm" data-a="merge-edit">${ic('plus','s')}Add a rule</button></div>${mrIds.length?`<div class="scroll"><table class="tbl"><thead><tr><th>Subject</th><th>Classes that may join</th><th>Most students together</th></tr></thead><tbody>${mrIds.map(sid=>{const r=mr[sid];return `<tr><td class="b">${h(sName(sid))}</td><td>${(r.classes||[]).length?h(r.classes.map(c=>S.d.classes[c]?S.d.classes[c].name:c).join(', ')):'Any class'}</td><td>${r.max?h(r.max):'The room\'s limit'}</td><td style="text-align:right"><button class="btn ghost sm" data-a="merge-edit" data-k="${h(sid)}">Edit</button></td></tr>`}).join('')}</tbody></table></div>`:`<div class="empty small">No rules yet. Until you add one, Slotify will not suggest joining classes.</div>`}</section>`;
+  o+=`<section class="card col g3" id="sec-merge"><div class="row between wrap"><div><h2>When classes may join <span class="muted">(${mrIds.length})</span></h2><p class="muted small">If a teacher is away and nobody is free, Slotify can suggest joining classes for one period. Say here which subjects allow it and which classes may join. Slotify also checks that the room is big enough.</p></div><button class="btn sm" data-a="merge-edit">${ic('plus','s')}Add a rule</button></div>${mrIds.length?`<div class="scroll"><table class="tbl"><thead><tr><th>Subject</th><th>Classes that may join</th><th>Most students together</th></tr></thead><tbody>${mrIds.map(sid=>{const r=mr[sid];return `<tr><td class="b">${h(sName(sid))}</td><td>${(r.classes||[]).length?h(r.classes.map(c=>S.d.classes[c]?S.d.classes[c].name:c).join(', ')):'Any class'}${r.gap==null?'':`<div class="muted xs">${+r.gap>=99?'even senior with junior':'up to '+h(r.gap)+' classes apart'}</div>`}</td><td>${r.max?h(r.max):'The room\'s limit'}</td><td style="text-align:right"><button class="btn ghost sm" data-a="merge-edit" data-k="${h(sid)}">Edit</button></td></tr>`}).join('')}</tbody></table></div>`:`<div class="empty small">No rules yet. Until you add one, Slotify will not suggest joining classes.</div>`}</section>`;
   const au=S.d.audit||[];const AL={publish:'Published the timetable',restore_draft:'Brought back an old version as draft',absence_set:'Marked a teacher away',absence_delete:'Removed an absence',cover_set:'Changed cover',person_delete:'Deleted a person',pin_reset:'Made a new PIN',settings_saved:'Changed school times or rules',allow_subject:'Changed who may teach a subject',merge_rule_save:'Saved a joining rule',merge_rule_delete:'Removed a joining rule'};
   const alab=a=>AL[a.action]||(a.action.startsWith('save_')?'Saved a '+({subjects:'subject',classes:'class',rooms:'room'}[a.action.slice(5)]||'item'):a.action.startsWith('delete_')?'Deleted a '+({subjects:'subject',classes:'class',rooms:'room'}[a.action.slice(7)]||'item'):a.action);
   o+=`<section class="card col g3"><div><h2>Recent changes</h2><p class="muted small">Who changed what. Slotify keeps this list so nothing happens in secret.</p></div>${au.length?`<details class="chk"><summary><b>Show the last ${au.length}</b></summary><div class="scroll"><table class="tbl"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>${au.map(a=>`<tr><td class="small">${h(niceTime(a.at))}</td><td>${h(a.by)}</td><td>${h(alab(a))}${a.target?` · <span class="muted">${h(a.target)}</span>`:''}</td></tr>`).join('')}</tbody></table></div></details>`:`<div class="empty small">Nothing yet.</div>`}</section>`;
@@ -469,6 +565,7 @@ function mergeOpen(sid){const r=sid?mergeRuleOf(sid):null;const subs=subjectIds(
   if(!sid&&!subs.length){toast('Every subject already has a rule.');return}
   modal(sid?`Joining rule · ${sName(sid)}`:'Add a joining rule',`<label class="f">Subject<select name="subj" ${sid?'disabled':''}>${subs.map(x=>opt(x,sName(x),x===sid)).join('')}</select></label>
   <fieldset class="col" style="border:1px solid var(--line);border-radius:12px;padding:10px"><legend class="small b">Which classes may join</legend><label class="check"><input type="checkbox" name="anycls" ${!r||!(r.classes||[]).length?'checked':''}> Any class (tick this for subjects every class can share)</label><div class="row wrap">${classIds().map(c=>`<label class="check"><input type="checkbox" name="cls" value="${h(c)}" ${r&&(r.classes||[]).includes(c)?'checked':''}>${h(cName(c))}</label>`).join('')}</div><p class="muted xs">If "Any class" is ticked, the classes you tick below are ignored.</p></fieldset>
+  <label class="f">Which classes may sit together<span class="hint">Usually only neighbouring classes (like 4 with 5). Activity can be any classes, senior and junior together.</span><select name="gap"><option value="" ${r&&r.gap!=null?'':'selected'}>Neighbouring classes only (usual)</option><option value="99" ${r&&+r.gap===99?'selected':''}>Any classes, even senior with junior</option><option value="2" ${r&&+r.gap===2?'selected':''}>Up to 2 classes apart</option></select></label>
   <label class="f">Most students together<span class="hint">Leave empty to use the size of the room.</span><input type="number" name="max" min="0" max="500" value="${h(r?.max||'')}"></label>
   <label class="f">Note (optional)<input type="text" name="note" maxlength="200" value="${h(r?.note||'')}" placeholder="e.g. Classes 1 to 3 may join for Maths"></label><input type="hidden" name="_sid" value="${h(sid||'')}">`,
   `${sid?`<button class="btn danger sec" data-a="merge-del">Remove rule</button>`:''}<span class="grow"></span><button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="merge-save">Save</button>`)}

@@ -101,12 +101,40 @@ create table if not exists app.merge_rules(
   max_group int check (max_group is null or max_group > 0),
   note text not null default '',
   updated_at timestamptz not null default now(), updated_by text);
+-- how far apart (in class number) two classes may be and still sit together for this subject. null = the school's default (neighbours only); 99 = any classes (e.g. Activity)
+alter table app.merge_rules add column if not exists max_gap int check (max_gap is null or max_gap >= 0);
 
 -- who changed what, and when. Never edited, only added to.
 create table if not exists app.audit(
   id bigint generated always as identity primary key,
   at timestamptz not null default now(), by text, action text not null, target text, detail jsonb not null default '{}');
 create index if not exists audit_at_idx on app.audit(at desc);
+
+-- ------------------------------------------------------------ Phase 4: classes that joined for a period, and lessons the students missed
+-- one row per class that sat in another class's lesson on a date. guest = the class that moved, host = the class it joined.
+create table if not exists app.merges(
+  id uuid primary key default gen_random_uuid(),
+  date date not null, period int not null,
+  host_class text not null, guest_class text not null,
+  host_subject text, host_teacher text,
+  guest_subject text, absent_id text,
+  released_id text,                       -- the teacher this joining freed, who covers another class
+  lesson text not null check (lesson in ('delivered','replaced')),
+  status text not null default 'active' check (status in ('active','cancelled')),
+  created_by text, created_at timestamptz not null default now(),
+  unique (date, period, guest_class));
+create index if not exists merges_date_idx on app.merges(date);
+-- a lesson a class did not get taught: supervised only, self-study, or replaced by the lesson it joined. Stays open until made up or waived.
+create table if not exists app.missed(
+  id uuid primary key default gen_random_uuid(),
+  date date not null, class_id text not null, period int not null,
+  subject_id text, teacher_id text,
+  reason text not null check (reason in ('supervised','self_study','merged')),
+  status text not null default 'open' check (status in ('open','made_up','waived')),
+  note text not null default '', made_up_on date,
+  updated_by text, updated_at timestamptz not null default now(),
+  unique (date, class_id, period));
+create index if not exists missed_status_idx on app.missed(status, date);
 
 create or replace function app.log_t(p_token text, p_action text, p_target text, p_detail jsonb) returns void
 language plpgsql security definer set search_path = app as $$
@@ -348,7 +376,9 @@ begin
       'live', app.grid(true, me.class_id),
       'covers', (select coalesce(jsonb_object_agg(date || '_' || class_id || '_' || period,
                    jsonb_build_object('date',date,'cid',class_id,'p',period,'sub',sub_id,'self',self_study,'subj',subject_id,'r',room_id)), '{}')
-                   from app.covers where class_id = me.class_id and date >= current_date - 2));
+                   from app.covers where class_id = me.class_id and date >= current_date - 2),
+      'merges', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'date',date,'p',period,'host',host_class,'guest',guest_class,'hs',host_subject,'ht',host_teacher,'lesson',lesson)), '[]')
+                   from app.merges where status = 'active' and date >= current_date - 2 and (guest_class = me.class_id or host_class = me.class_id)));
   end if;
 
   res := res || jsonb_build_object(
@@ -360,6 +390,13 @@ begin
                  from app.covers where date >= since),
     'notes', (select coalesce(jsonb_object_agg(id, jsonb_build_object('date',date,'cid',class_id,'p',period,'tid',teacher_id,'text',text)), '{}')
                 from app.notes where date >= since),
+    'merges', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'date',date,'p',period,'host',host_class,'guest',guest_class,'hs',host_subject,'ht',host_teacher,
+                 'gs',guest_subject,'absent',absent_id,'freed',released_id,'lesson',lesson,'status',status) order by date, period), '[]')
+                from app.merges where date >= since and status = 'active'
+                 and (me.role = 'admin' or host_teacher = me.id or absent_id = me.id or released_id = me.id)),
+    'missed', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'date',date,'cid',class_id,'p',period,'sid',subject_id,'tid',teacher_id,'reason',reason,
+                 'status',status,'note',note,'madeUp',made_up_on) order by date, period), '[]')
+                from app.missed where (me.role = 'admin' or teacher_id = me.id) and (status = 'open' or date >= since)),
     'requests', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'tid',teacher_id,'type',type,'from',from_d,'to',to_d,'part',part,
                    'reason',reason,'status',status,'reply',reply,'at',created_at) order by created_at desc), '[]')
                    from app.requests
@@ -381,7 +418,7 @@ begin
       'versions', (select coalesce(jsonb_agg(jsonb_build_object('version',v.version,'at',v.at,'note',v.note,'saved',v.snapshot is not null,
                      'by',coalesce(p.name, v.by)) order by v.version desc), '[]')
                      from (select * from app.versions order by version desc limit 30) v left join app.people p on p.id = v.by),
-      'mergeRules', (select coalesce(jsonb_object_agg(subject_id, jsonb_build_object('classes', to_jsonb(classes), 'max', max_group, 'note', note)), '{}') from app.merge_rules),
+      'mergeRules', (select coalesce(jsonb_object_agg(subject_id, jsonb_build_object('classes', to_jsonb(classes), 'max', max_group, 'note', note, 'gap', max_gap)), '{}') from app.merge_rules),
       'audit', (select coalesce(jsonb_agg(jsonb_build_object('id',a.id,'at',a.at,'by',coalesce(p.name,a.by,'—'),'action',a.action,'target',coalesce(a.target,''),'detail',a.detail) order by a.id desc), '[]')
                   from (select * from app.audit order by id desc limit 60) a left join app.people p on p.id = a.by));
   end if;
@@ -614,7 +651,7 @@ end $$;
 -- p_rows: [{date,cid,p,absent,sub,self,subj,r}] — sub empty and self false removes the cover
 create or replace function public.slotify_set_covers(p_token text, p_rows jsonb) returns void
 language plpgsql security definer set search_path = app, extensions as $$
-declare me app.people; r jsonb;
+declare me app.people; r jsonb; dd text;
 begin
   me := app.admin(p_token);
   for r in select * from jsonb_array_elements(p_rows) loop
@@ -628,6 +665,7 @@ begin
         self_study = excluded.self_study, subject_id = excluded.subject_id, room_id = excluded.room_id, created_by = excluded.created_by;
     end if;
   end loop;
+  for dd in select distinct (x->>'date') from jsonb_array_elements(p_rows) x loop perform app.rebuild_missed(dd::date); end loop;
   perform app.log_t(p_token, 'cover_set', null, jsonb_build_object('rows', jsonb_array_length(p_rows)));
   perform app.bump();
 end $$;
@@ -733,18 +771,20 @@ end $$;
 
 -- ------------------------------------------------------------ Phase 1: when may classes join
 -- p_classes: ["1","2","3"] or [] for any class. p_max: most students together, 0 or empty = the room's limit.
-create or replace function public.slotify_save_merge_rule(p_token text, p_subject text, p_classes jsonb, p_max int, p_note text) returns void
+drop function if exists public.slotify_save_merge_rule(text, text, jsonb, integer, text);
+create or replace function public.slotify_save_merge_rule(p_token text, p_subject text, p_classes jsonb, p_max int, p_note text, p_gap int default null) returns void
 language plpgsql security definer set search_path = app, extensions as $$
 declare cl text[] := app.txt_array(p_classes);
 begin
   perform app.admin(p_token);
   if not exists (select 1 from app.subjects where id = p_subject) then raise exception 'not_found'; end if;
   if exists (select 1 from unnest(cl) x where not exists (select 1 from app.classes where id = x)) then raise exception 'not_found'; end if;
-  insert into app.merge_rules(subject_id, classes, max_group, note, updated_by)
-  values (p_subject, cl, nullif(p_max, 0), left(coalesce(p_note,''), 200), (select person_id from app.sessions where token_hash = app.hash(p_token)))
+  if p_gap is not null and (p_gap < 0 or p_gap > 99) then raise exception 'bad_name'; end if;
+  insert into app.merge_rules(subject_id, classes, max_group, note, max_gap, updated_by)
+  values (p_subject, cl, nullif(p_max, 0), left(coalesce(p_note,''), 200), p_gap, (select person_id from app.sessions where token_hash = app.hash(p_token)))
   on conflict (subject_id) do update set classes = excluded.classes, max_group = excluded.max_group, note = excluded.note,
-    updated_at = now(), updated_by = excluded.updated_by;
-  perform app.log_t(p_token, 'merge_rule_save', p_subject, jsonb_build_object('classes', cl, 'max', nullif(p_max, 0)));
+    max_gap = excluded.max_gap, updated_at = now(), updated_by = excluded.updated_by;
+  perform app.log_t(p_token, 'merge_rule_save', p_subject, jsonb_build_object('classes', cl, 'max', nullif(p_max, 0), 'gap', p_gap));
   perform app.bump();
 end $$;
 
@@ -754,6 +794,109 @@ begin
   perform app.admin(p_token);
   delete from app.merge_rules where subject_id = p_subject;
   perform app.log_t(p_token, 'merge_rule_delete', p_subject, '{}');
+  perform app.bump();
+end $$;
+
+
+-- ------------------------------------------------------------ Phase 4: save a chosen arrangement, joined classes and missed lessons
+-- Rebuilds the "open" missed lessons of one date from what is actually saved (cover rows and active joins). Made-up and waived rows are never touched.
+create or replace function app.rebuild_missed(p_date date) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+begin
+  delete from app.missed where date = p_date and status = 'open';
+  -- self-study, and cover by a teacher who does not teach that subject (supervised, not taught)
+  insert into app.missed(date, class_id, period, subject_id, teacher_id, reason)
+  select c.date, c.class_id, c.period, c.subject_id, c.absent_id,
+         case when c.self_study then 'self_study' else 'supervised' end
+    from app.covers c
+   where c.date = p_date and c.subject_id is not null and c.subject_id <> ''
+     and (c.self_study or (c.sub_id is not null and not exists (
+           select 1 from app.people t join app.subjects sj on sj.id = c.subject_id
+            where t.id = c.sub_id and (c.subject_id = any(t.subjects) or sj.open))))
+  on conflict (date, class_id, period) do nothing;
+  -- a class that sat in another subject's lesson did not get its own
+  insert into app.missed(date, class_id, period, subject_id, teacher_id, reason)
+  select m.date, m.guest_class, m.period, m.guest_subject, m.absent_id, 'merged'
+    from app.merges m
+   where m.date = p_date and m.status = 'active' and m.lesson = 'replaced' and m.guest_subject is not null and m.guest_subject <> ''
+  on conflict (date, class_id, period) do nothing;
+end $$;
+
+-- p_covers: same rows as slotify_set_covers. p_merges: [{cid,host,p,hs,ht,gs,absent,freed,lesson}]  (cid = the class that moves, host = the class it joins)
+create or replace function public.slotify_apply_plan(p_token text, p_date date, p_covers jsonb, p_merges jsonb) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; s app.settings; r jsonb; di int; npd int; mr app.merge_rules; gap int; total int; hn int; gn int;
+        hc text; gc text; per int; hs text; ht text;
+begin
+  me := app.admin(p_token);
+  select * into s from app.settings where id = 1;
+  di := extract(isodow from p_date)::int - 1;
+  if di < 0 or di > 5 or not ((array['Mon','Tue','Wed','Thu','Fri','Sat'])[di + 1] = any(s.days)) then raise exception 'not_found'; end if;
+  npd := case when di = 5 and s.sat_periods > 0 then s.sat_periods else jsonb_array_length(s.periods) end;
+  if jsonb_typeof(coalesce(p_merges, '[]')) <> 'array' or jsonb_array_length(coalesce(p_merges, '[]')) > 200 then raise exception 'too_many_rows'; end if;
+
+  for r in select * from jsonb_array_elements(coalesce(p_merges, '[]')) loop
+    gc := r->>'cid'; hc := r->>'host'; per := (r->>'p')::int; hs := nullif(r->>'hs',''); ht := nullif(r->>'ht','');
+    if gc is null or hc is null or gc = hc then raise exception 'not_allowed'; end if;
+    if not exists (select 1 from app.classes where id = gc) or not exists (select 1 from app.classes where id = hc) then raise exception 'not_found'; end if;
+    if per < 1 or per > npd then raise exception 'not_found'; end if;
+    -- the class being joined must really be having that lesson with that teacher
+    if not exists (select 1 from app.slots_live where class_id = hc and day = di and period = per and subject_id = hs and teacher_id = ht and ht is not null) then raise exception 'not_allowed'; end if;
+    -- a class that is itself joining someone cannot be joined
+    if exists (select 1 from jsonb_array_elements(p_merges) x where (x->>'cid') = hc and (x->>'p')::int = per) then raise exception 'not_allowed'; end if;
+    -- a joining rule must allow it, for these classes, this far apart, this many students
+    select * into mr from app.merge_rules where subject_id = hs;
+    if not found then raise exception 'not_allowed'; end if;
+    if cardinality(mr.classes) > 0 and (not gc = any(mr.classes) or not hc = any(mr.classes)) then raise exception 'not_allowed'; end if;
+    gap := coalesce(mr.max_gap, 1);
+    gn := nullif(regexp_replace((select name from app.classes where id = gc), '\D', '', 'g'), '')::int;
+    hn := nullif(regexp_replace((select name from app.classes where id = hc), '\D', '', 'g'), '')::int;
+    if gn is not null and hn is not null and abs(gn - hn) > gap then raise exception 'not_allowed'; end if;
+    if mr.max_group is not null then
+      select coalesce(sum(coalesce(nullif((select count(*) from app.people p where p.class_id = c.id and p.role = 'student' and p.active), 0), c.strength)), 0) into total
+        from app.classes c
+       where c.id = hc or c.id in (select x->>'cid' from jsonb_array_elements(p_merges) x where x->>'host' = hc and (x->>'p')::int = per);
+      if total > mr.max_group then raise exception 'not_allowed'; end if;
+    end if;
+  end loop;
+
+  perform public.slotify_set_covers(p_token, coalesce(p_covers, '[]'));
+
+  for r in select * from jsonb_array_elements(coalesce(p_merges, '[]')) loop
+    insert into app.merges(date, period, host_class, guest_class, host_subject, host_teacher, guest_subject, absent_id, released_id, lesson, status, created_by)
+    values (p_date, (r->>'p')::int, r->>'host', r->>'cid', nullif(r->>'hs',''), nullif(r->>'ht',''), nullif(r->>'gs',''), nullif(r->>'absent',''), nullif(r->>'freed',''),
+            case when r->>'lesson' = 'delivered' then 'delivered' else 'replaced' end, 'active', me.id)
+    on conflict (date, period, guest_class) do update set host_class = excluded.host_class, host_subject = excluded.host_subject, host_teacher = excluded.host_teacher,
+      guest_subject = excluded.guest_subject, absent_id = excluded.absent_id, released_id = excluded.released_id, lesson = excluded.lesson, status = 'active', created_by = excluded.created_by;
+  end loop;
+  perform app.rebuild_missed(p_date);
+  perform app.log_t(p_token, 'plan_apply', p_date::text, jsonb_build_object('covers', jsonb_array_length(coalesce(p_covers, '[]')), 'joins', jsonb_array_length(coalesce(p_merges, '[]'))));
+  perform app.bump();
+end $$;
+
+create or replace function public.slotify_cancel_merge(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare d date;
+begin
+  perform app.admin(p_token);
+  update app.merges set status = 'cancelled' where id = p_id returning date into d;
+  if d is null then raise exception 'not_found'; end if;
+  perform app.rebuild_missed(d);
+  perform app.log_t(p_token, 'merge_cancel', p_id::text, '{}');
+  perform app.bump();
+end $$;
+
+-- mark a missed lesson as made up (with the date) or waived, or open it again
+create or replace function public.slotify_set_missed(p_token text, p_id uuid, p_status text, p_note text, p_made_up_on date) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people;
+begin
+  me := app.admin(p_token);
+  if p_status not in ('open','made_up','waived') then raise exception 'bad_kind'; end if;
+  update app.missed set status = p_status, note = left(coalesce(p_note,''), 200), made_up_on = case when p_status = 'made_up' then coalesce(p_made_up_on, current_date) else null end,
+         updated_by = me.id, updated_at = now() where id = p_id;
+  if not found then raise exception 'not_found'; end if;
+  perform app.log_t(p_token, 'missed_set', p_id::text, jsonb_build_object('status', p_status));
   perform app.bump();
 end $$;
 
