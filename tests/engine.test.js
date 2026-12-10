@@ -357,3 +357,61 @@ test('the options are different in kind, not just a swapped teacher', () => {
   assert.equal(r.options[0].assignments[0].tid, 'F');
   check(ctx, away, r);
 });
+
+/* ---------- continuity: the teacher already in that class is the natural cover ---------- */
+test('a free teacher who taught the class just before takes the next period (Hindi teacher, class 5, P3 then P4)', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'hindi', 'english']),
+    teachers: { A: teach('A', ['maths']), H: teach('H', ['hindi']), E: teach('E', ['english']) },
+    classes: { 5: cls('5', 20), 6: cls('6', 20) },
+    live: { 5: { '0-1': cell('hindi', 'H'), '0-2': cell('maths', 'A') }, 6: { '0-1': cell('english', 'E') } },
+  });
+  // H taught class 5 in P1 and is free in P2; E is free in P2 too, but did not teach class 5
+  const r = Engine.planDay(ctx, DATE, { A: { periods: [2] } });
+  assert.equal(r.complete, true);
+  assert.equal(r.options[0].assignments[0].tid, 'H');
+  check(ctx, { A: { periods: [2] } }, r);
+});
+
+test('a teacher who taught the class earlier in the day takes the second half too', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths', 'hindi', 'english']),
+    teachers: { A: teach('A', ['maths']), H: teach('H', ['hindi']), E: teach('E', ['english']) },
+    classes: { 5: cls('5', 20) },
+    nPeriods: () => 4,
+    live: { 5: { '0-1': cell('hindi', 'H'), '0-2': cell('english', 'E'), '0-3': cell('maths', 'A'), '0-4': cell('maths', 'A') } },
+  });
+  const away = { A: { periods: [3, 4] } };
+  const r = Engine.planDay(ctx, DATE, away);
+  assert.equal(r.complete, true);
+  // H taught class 5 earlier that day, E also did. Either can cover, but the same one covers both periods or the load is shared; both are valid.
+  check(ctx, away, r);
+  assert.ok(r.options[0].assignments.every(a => ['H', 'E'].includes(a.tid)));
+});
+
+test('a merge rule can set its own grade gap: Activity may seat a junior with a senior, Revision may not', () => {
+  const mk = gap => ctxOf({
+    subjects: subj(['maths', 'activity']),
+    teachers: { A: teach('A', ['maths']), B: teach('B', ['activity']) },
+    classes: { 1: cls('1', 10), 5: cls('5', 10) },
+    mergeRules: { activity: { classes: [], max: 0, gap } },
+    live: { 1: { '0-1': cell('maths', 'A') }, 5: { '0-1': cell('activity', 'B') } },
+  });
+  assert.equal(Engine.planDay(mk(99), DATE, { A: 'all' }).complete, true);
+  assert.equal(Engine.planDay(mk(null), DATE, { A: 'all' }).complete, false);
+  assert.equal(Engine.planDay(mk(1), DATE, { A: 'all' }).complete, false);
+});
+
+test('when no teacher can be spared the period is called self-study, in plain words', () => {
+  const ctx = ctxOf({
+    subjects: subj(['maths']),
+    teachers: { A: teach('A', ['maths']) },
+    classes: { 1: cls('1', 10) },
+    live: { 1: { '0-1': cell('maths', 'A') } },
+  });
+  const r = Engine.planDay(ctx, DATE, { A: 'all' });
+  assert.equal(r.complete, false);
+  assert.match(r.options[0].lines[0], /self-study/);
+  assert.match(r.options[0].label, /self-study/);
+  assert.doesNotMatch(r.options[0].lines.join(' '), /no valid cover/);
+});

@@ -26,7 +26,7 @@
 'use strict';
 
 const W={supervise:30,release:12,displacedFlex:6,mergeSame:6,mergeOther:40,mergeCoreMissed:10,pair:8,classTeacher:-4,none:1000,
-  extraRepeat:5,weekRepeat:3,overMax:40,releaseRepeat:3};
+  extraRepeat:5,weekRepeat:3,overMax:40,releaseRepeat:3,continuity:-6,sameClassDay:-3,coverChain:-3};
 const BEAM=40,PER_PERIOD=30,DFS_LIMIT=6000;
 const byStr=(a,b)=>a<b?-1:a>b?1:0;
 
@@ -60,10 +60,20 @@ const nameS=(E,s)=>(E.ctx.subjects[s]||{}).name||s||'a lesson';
 
 /* may these classes sit together for this subject, in this room? */
 function gradeOf(E,c){const n=parseInt((E.ctx.classes[c]||{}).name,10);return Number.isFinite(n)?n:E.cids.indexOf(c)+1}
+/* how far apart (in class number) may two classes be and still sit together for this subject? a rule can set its own; otherwise the school's (default 1 = neighbours only) */
+function gapFor(E,sid){const r=sid&&(E.ctx.mergeRules||{})[sid];if(r&&r.gap!=null&&r.gap!==''&&Number.isFinite(+r.gap))return+r.gap;return E.ctx.maxGradeGap==null?1:+E.ctx.maxGradeGap}
+/* a teacher who already teaches this class next door in the day (or elsewhere that day) is the natural person to cover */
+function continuity(E,tid,cid,p){
+  if(!tid)return 0;
+  const adj=[p-1,p+1].some(q=>q>=1&&q<=E.n&&(E.cell(cid,q)||{}).t===tid);
+  if(adj)return W.continuity;
+  for(let q=1;q<=E.n;q++)if(q!==p&&(E.cell(cid,q)||{}).t===tid)return W.sameClassDay;
+  return 0;
+}
 function groupOk(E,sid,classes,host,p){
   const j=E.mayJoin(sid,classes);if(!j.ok)return j;
   /* only neighbouring classes sit together: never a junior with a senior */
-  const gap=E.ctx.maxGradeGap==null?1:+E.ctx.maxGradeGap;
+  const gap=gapFor(E,sid);
   if(gap<99){const g=classes.map(c=>gradeOf(E,c));if(Math.max(...g)-Math.min(...g)>gap)return{ok:false,why:'gap',gap}}
   const cap=E.capacity(host,p,sid),total=classes.reduce((a,c)=>a+E.strength(c),0);
   const lim=Math.min(cap,j.max||Infinity);
@@ -117,7 +127,7 @@ function periodCombos(E,p,needy,usedByCover,W){
     // 1) a teacher takes the class (free, or released by joining a flexible class to another)
     for(const pr of providers(st)){
       const teach=E.teaches(pr.tid,sid);const mode=teach?'teach':'supervise';
-      let c=pr.cost+(teach?0:W.supervise)+(E.ctx.classes[nd.cid].ct===pr.tid?W.classTeacher:0);
+      let c=pr.cost+(teach?0:W.supervise)+(E.ctx.classes[nd.cid].ct===pr.tid?W.classTeacher:0)+continuity(E,pr.tid,nd.cid,p);
       opts.push({c,run:s0=>{const s1=apply(s0,null,n=>{n.used.add(pr.tid);n.done=new Set(s0.done).add(nd.cid);
           if(pr.rel){n.guest.add(pr.rel.cid);n.locked.add(pr.rel.ht);n.hostG[pr.rel.host]=(n.hostG[pr.rel.host]||[]).concat(pr.rel.cid)}});
         const a=[{kind:'sub',cid:nd.cid,classes:[nd.cid],p,tid:pr.tid,mode,sid,lesson:teach?'delivered':'supervised',from:nd.tid}];
@@ -177,6 +187,7 @@ function planDay(ctx,date,away,opt){
         let cost=b.cost+c.cost;const extra={...b.extra},rel={...b.rel};
         for(const a of c.acts){
           if(a.kind==='sub'){
+            if(b.acts.some(x=>x.kind==='sub'&&x.tid===a.tid&&x.p===a.p-1&&x.classes.some(k=>a.classes.includes(k))))cost+=w.coverChain;
             const fromRelease=c.acts.some(x=>x.kind==='merge'&&x.released&&x.freed===a.tid);
             if(fromRelease){cost+=w.releaseRepeat*(rel[a.tid]||0);rel[a.tid]=(rel[a.tid]||0)+1}
             else{const e=extra[a.tid]||0;cost+=w.extraRepeat*e+w.weekRepeat*((opt.weekLoad||{})[a.tid]||0);
@@ -200,7 +211,8 @@ function planDay(ctx,date,away,opt){
   const runs=PROFILES.map(([name,w])=>({name,fin:runBeam(w)}));
   const isComplete=b=>!b.acts.some(a=>a.kind==='none');
   const rescore=b=>{let c=0;const ex={},rl={};for(const a of b.acts){
-      if(a.kind==='sub'){c+=(a.mode==='supervise'?W.supervise:0)+((ctx.classes[a.cid]||{}).ct===a.tid?W.classTeacher:0)+(a.pair?W.pair:0);
+      if(a.kind==='sub'){c+=(a.mode==='supervise'?W.supervise:0)+((ctx.classes[a.cid]||{}).ct===a.tid?W.classTeacher:0)+(a.pair?W.pair:0)+continuity(E,a.tid,a.cid,a.p)
+          +(b.acts.some(x=>x.kind==='sub'&&x.tid===a.tid&&x.p===a.p-1&&x.classes.some(k=>a.classes.includes(k)))?W.coverChain:0);
         const m=b.acts.find(x=>x.kind==='merge'&&x.released&&x.freed===a.tid&&x.p===a.p);
         if(m){c+=W.release+(m.hostSid===(E.cell(m.cid,m.p)||{}).s?0:W.displacedFlex)+W.releaseRepeat*(rl[a.tid]||0);rl[a.tid]=(rl[a.tid]||0)+1}
         else{const e=ex[a.tid]||0;c+=W.extraRepeat*e+W.weekRepeat*((opt.weekLoad||{})[a.tid]||0);
@@ -240,7 +252,7 @@ function describe(E,b,i,name){
     notes:assumptions(E,asg)};
 }
 function label(st,i,name){
-  if(st.unresolved)return'Best partial arrangement';
+  if(st.unresolved)return'Best arrangement — '+st.unresolved+' period'+(st.unresolved>1?'s':'')+' of self-study';
   const parts=[];
   if(!st.supervised&&!st.replaced)parts.push('every lesson taught');
   else{if(st.supervised)parts.push(st.supervised+' supervised');if(st.replaced)parts.push(st.replaced+' lesson'+(st.replaced>1?'s':'')+' to make up')}
@@ -250,7 +262,7 @@ function label(st,i,name){
 }
 function line(E,a){
   const C=c=>'Class '+nameC(E,c),P=a.p;
-  if(a.kind==='none')return`P${P} · ${C(a.cid)} — no valid cover`;
+  if(a.kind==='none')return`P${P} · ${C(a.cid)} — self-study, no teacher can be spared`;
   if(a.kind==='sub'){
     const who=nameT(E,a.tid),cl=a.classes.map(C).join(' + ');
     return a.mode==='teach'?`P${P} · ${cl} — ${who} teaches ${nameS(E,a.sid)}`:`P${P} · ${cl} — ${who} supervises (${nameS(E,a.sid)} work set, not a taught lesson)`;
@@ -275,7 +287,7 @@ function explainNone(E,a,existing){
   let roomMsg='';let gapFail=false;const roomFail=hosts.some(h=>{const k=E.cell(h,a.p);const g=E.mayJoin(k.s,[a.cid,h]).ok&&groupOk(E,k.s,[h,a.cid],h,a.p);if(g&&!g.ok){if(g.why==='gap'){gapFail=true;return false}roomMsg=` (e.g. ${g.total} students in a room for ${g.lim})`;return true}return false});
   const ruleFail=hosts.every(h=>!E.mayJoin((E.cell(h,a.p)||{}).s,[a.cid,h]).ok);
   if(roomFail)why.push('joining a neighbouring class would not fit in the room'+roomMsg);
-  const near=hosts.filter(h=>Math.abs(gradeOf(E,h)-gradeOf(E,a.cid))<=(E.ctx.maxGradeGap==null?1:+E.ctx.maxGradeGap));
+  const near=hosts.filter(h=>Math.abs(gradeOf(E,h)-gradeOf(E,a.cid))<=gapFor(E,(E.cell(h,a.p)||{}).s));
   if(!near.length&&hosts.length)why.push('only neighbouring classes may join, and no neighbouring class has a teacher with a lesson at this time');
   if(ruleFail)why.push('no joining rule allows '+C+' to sit with a class that has a lesson now');
   return`P${a.p} · Class ${C}: `+why.join('; ')+'.';
