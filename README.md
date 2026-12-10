@@ -229,10 +229,16 @@ MIT — free to use, copy and change. See [LICENSE](LICENSE).
 - **Period swaps (Phase 6):** a teacher asks a free colleague to take a period (optionally taking one of theirs in return). The colleague answers, then the office approves, and it is saved as cover.
 
 ### Going live checklist
-1. Merge the pull requests in order (the base of each is shown on GitHub).
-2. Supabase dashboard, SQL Editor: run the whole `supabase/setup.sql`. It is safe to run again and only adds things.
-3. Check the PT ground size (Setup, Rooms) and the joining rules (Setup, When classes may join).
-4. Open the site, sign in, and look at the Cover plan and Requests screens.
+Every release can change the database as well as the website. Always do both, in this order:
+1. Merge the pull request on GitHub (this updates the website; the page may take a minute to refresh).
+2. Supabase dashboard, SQL Editor, **New query**: paste the whole **current** `supabase/setup.sql` from GitHub (open the file on the `main` branch, copy all of it) and press **Run**, choosing "Run and enable RLS" if asked. It is safe to run again and keeps all your data. It ends with a green "Done" line.
+3. Reload the site. If the database is behind the website, the admin sees an amber **"The database is behind the website"** bar on every screen until step 2 is done; it disappears by itself afterwards.
+4. Check the PT ground size (Setup, Rooms) and the joining rules (Setup, When classes may join).
+5. Open the site, sign in, and look at the Cover plan and Requests screens.
+
+Keeping the two in step: `js/api.js` has `NEED_SCHEMA` and `supabase/setup.sql` has `app.schema_version()`. Raise both together whenever a release needs a database change (`tests/contract.test.js` fails if they differ, or if the website calls a database function that does not exist or passes the wrong parameters).
+
+If publishing says "Your database needs the latest Slotify update", the text ends with a short tag such as `(slotify_publish: 404)`. Send that tag when asking for help: it names the exact function that failed.
 
 ### Known limits
 - Room size is checked by the cover planner before you can save a join; the database checks the rule's own group limit.

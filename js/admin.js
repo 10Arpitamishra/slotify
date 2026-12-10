@@ -4,7 +4,8 @@
    ========================================================= */
 const ATABS=[['today','Today','home'],['timetable','Timetable','grid'],['cover','Cover plan','swap'],['calendar','Calendar','cal'],['requests','Requests','inbox'],['notices','Notices','bell'],['people','People & PINs','users'],['setup','School setup','gear']];
 const reqList=()=>S.d.requests.slice().sort((a,b)=>String(b.at).localeCompare(String(a.at)));
-function offlineBar(){return S.offline?`<div class="offline">Offline — showing what was saved ${S.savedAt?h(niceTime(S.savedAt)):'earlier'}. Changes need internet.</div>`:''}
+function dbBar(){return S.dbBehind&&S.me&&S.me.role==='admin'?`<div class="banner amber" role="alert" style="margin:8px">${ic('alert')}<div><b>The database is behind the website.</b> Some buttons (publishing, cover, swaps) may not work yet. Open Supabase → SQL Editor → New query, paste the newest <code>supabase/setup.sql</code> and press Run. It keeps all your data. Then reload this page.</div></div>`:''}
+function offlineBar(){return dbBar()+(S.offline?`<div class="offline">Offline — showing what was saved ${S.savedAt?h(niceTime(S.savedAt)):'earlier'}. Changes need internet.</div>`:'')}
 function adminShell(content){
   const nReq=S.d.requests.filter(r=>r.status==='pending').length;const cn=coverNeeds(today());const nCov=cn.need-cn.done;
   const cnt={requests:nReq,cover:nCov};
