@@ -61,7 +61,7 @@ function ingest(j){
   d.profile=(s.periods||[]).length?{name:s.school_name||'',days:s.days||[],periods:s.periods,breaks:s.breaks||[],lunchAfter:+s.lunch_after||0,satPeriods:+s.sat_periods||0,
     noSportsAfterLunch:s.rules?.noSportsAfterLunch!==false,maxPerDay:+(s.rules?.maxPerDay||0),maxInRow:+(s.rules?.maxInRow||0),params:s.params||{}}:null;
   if(!d.profile&&s.params&&s.params.n)d.params=s.params;
-  for(const k of ['meta','teachers','classes','rooms','subjects','draft','live','calendar','absences','covers','notes','people','mergeRules','merges','missed'])if(j[k])d[k]=j[k];
+  for(const k of ['meta','teachers','classes','rooms','subjects','draft','live','calendar','absences','covers','notes','people','mergeRules','merges','missed','notifications','delegations','swaps'])if(j[k])d[k]=j[k];
   for(const k of ['versions','requests','notices','imports','audit'])if(Array.isArray(j[k]))d[k]=j[k];
   d.rawSettings=s;
   S.d=d;S.me=j.me;S.stamp=j.stamp||0;

@@ -68,6 +68,7 @@ function setupSteps(){
 function aToday(){
   const date=today();const steps=setupSteps();const req=steps.filter(s=>!s.optional);const done=req.filter(s=>s.st==='done').length;
   let o=`<div class="top"><div><p class="muted small">${h(niceDate(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'}))}</p><h1>${h(S.d.schoolName||'Welcome to Slotify')}</h1></div></div>`;
+  o+=notifCard();
   if(!S.me.has_recovery)o+=`<div class="banner amber">${ic('key')}<div><b>Make a backup code.</b> If you forget your School ID or PIN, it is the quick way back in. <div style="margin-top:6px"><button class="btn sm" data-a="backup-make">Make my backup code</button></div></div></div>`;
   const open=S.ui.stepsOpen??(done<req.length);
   o+=`<section class="card col g3"><div class="row between wrap"><div><h2>${done<req.length?'Get your school ready':'Your school is set up'}</h2><p class="muted small">${done} of ${req.length} done. Each step is checked against what is saved, so it is always up to date.</p></div><button class="btn ghost sm" data-a="steps-toggle">${open?'Hide steps':'Show steps'}</button></div><div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="${req.length}" aria-valuenow="${done}"><i style="width:${Math.round(done/req.length*100)}%"></i></div>
@@ -77,7 +78,7 @@ function aToday(){
   o+=`<div class="grid2"><section class="card col g3"><div class="row between"><h2>Away today</h2>${ic('swap')}</div>`;
   if(di<0)o+=`<p class="muted">No school today.</p>`;
   else if(closedOn(date))o+=`<p class="muted">School closed: ${h(closedOn(date).title)}</p>`;
-  else{const ids=Object.keys(cn.away);o+=ids.length?`<div class="col">${ids.map(t=>`<div class="row between"><span><b>${h(tName(t))}</b> <span class="muted small">${h(cn.away[t].why)} · ${PARTS[cn.away[t].part]}</span></span>${cn.away[t].pending?'<span class="badge amber">Not approved</span>':''}</div>`).join('')}</div><p class="small">${cn.need?`<b>${cn.done} of ${cn.need}</b> periods covered.`:'No periods to cover.'}</p>`:`<p class="muted">Everyone is in today.</p>`;
+  else{const ids=Object.keys(cn.away);o+=ids.length?`<div class="col">${ids.map(t=>`<div class="row between"><span><b>${h(tName(t))}</b> <span class="muted small">${h(cn.away[t].why)} · ${partLabel(cn.away[t].part)}</span></span>${cn.away[t].pending?'<span class="badge amber">Not approved</span>':''}</div>`).join('')}</div><p class="small">${cn.need?`<b>${cn.done} of ${cn.need}</b> periods covered.`:'No periods to cover.'}</p>`:`<p class="muted">Everyone is in today.</p>`;
     o+=`<div class="row wrap"><button class="btn ${cn.need>cn.done?'':'sec'}" data-a="tab" data-k="cover">Open cover plan</button><button class="btn sec" data-a="away-open">Mark someone away</button></div>`}
   o+=`</section><section class="card col g3"><div class="row between"><h2>Waiting for you</h2>${ic('inbox')}</div>${reqs.length?`<p><span class="stat">${reqs.length}</span> <span class="muted">${reqs.length===1?'request':'requests'} from teachers</span></p><div class="row"><button class="btn sec" data-a="tab" data-k="requests">See requests</button></div>`:'<p class="muted">Nothing waiting.</p>'}</section>`;
   o+=`<section class="card col g3"><div class="row between"><h2>Timetable</h2>${ic('grid')}</div>${m.version?`<p><span class="badge green">Published</span> Version ${m.version} is live — published ${h(niceTime(m.at))}${m.by?' by '+h(m.by):''}.</p>`:'<p class="muted"><span class="badge grey">Not published yet</span> Teachers and students see nothing until you publish.</p>'}${chg.length?`<p class="small"><span class="badge amber">${plural(chg.length,'class','classes')} changed</span> — not published yet.</p>`:m.version?'<p class="small muted">Everyone sees the latest version.</p>':''}<div class="row wrap"><button class="btn sec" data-a="tab" data-k="timetable">Open timetable</button>${chg.length?`<button class="btn" data-a="step-go" data-i="6">Check and publish</button>`:''}</div></section>`;
@@ -321,7 +322,7 @@ function aCover(){
   o+=planCard(date,engineAway(date),`Whole-school plan for ${niceDate(date)}`,true);
   o+=`<div class="row wrap between"><p><b>${cn.done} of ${cn.need}</b> periods covered.</p>${cn.need>cn.done?`<button class="btn sec" data-a="cover-auto">Fill the rest with the fairest choice</button>`:''}</div>`;
   for(const tid of ids){const info=cn.away[tid];const rows=cn.list.filter(x=>x.tid===tid);
-    o+=`<section class="away"><header><div><b>${h(tName(tid))}</b> <span class="muted small">${h(info.why)} · ${PARTS[info.part]}</span> ${info.pending?'<span class="badge amber">Not approved yet</span>':''}</div><div class="row">${info.pending?`<button class="btn sm" data-a="req-approve" data-r="${h(info.rid)}">Approve</button>`:''}${info.id?`<button class="btn ghost sm" data-a="away-del" data-k="${h(info.id)}">Remove</button>`:''}</div></header>`;
+    o+=`<section class="away"><header><div><b>${h(tName(tid))}</b> <span class="muted small">${h(info.why)} · ${partLabel(info.part)}</span> ${info.pending?'<span class="badge amber">Not approved yet</span>':''}</div><div class="row">${info.pending?`<button class="btn sm" data-a="req-approve" data-r="${h(info.rid)}">Approve</button>`:''}${info.id?`<button class="btn ghost sm" data-a="away-del" data-k="${h(info.id)}">Remove</button>`:''}</div></header>`;
     if(!rows.length)o+=`<div class="prow"><span class="muted small">No periods that day.</span></div>`;
     for(const x of rows){const pp=periods()[x.p-1]||{};
       o+=`<div class="prow"><div><b>P${x.p}</b> <span class="muted small">${h(pp.start||'')}</span></div><div><b>${h(cName(x.cid))}</b> · ${h(sName(x.s))}${x.r?` · ${h(rName(x.r))}`:''}</div><div>`;
@@ -396,7 +397,7 @@ function awayOpen(){
   if(!teacherIds().length){toast('Add teachers first, under People & PINs.','err');return}
   modal('Mark someone away',`<label class="f">Teacher<select name="t">${teacherIds().map(t=>opt(t,tName(t)+' ('+t+')')).join('')}</select></label>
   <div class="fgrid"><label class="f">From<input type="date" name="from" value="${h(S.ui.tab==='cover'?S.ui.date:today())}"></label><label class="f">To<span class="hint">Leave empty for one day</span><input type="date" name="to" value=""></label></div>
-  <div class="fgrid"><label class="f">Part of day<select name="part">${Object.entries(PARTS).map(([k,l])=>opt(k,l)).join('')}</select></label>
+  ${partPicker('full')}<div class="fgrid">
   <label class="f">Why<span class="hint">Staff see this word</span><select name="why">${['Leave','Sick','Government duty','Training','Exam duty','Personal','Other'].map(w=>opt(w,w)).join('')}</select></label></div>`,
   `<button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="away-save">Save</button>`);
 }
@@ -424,12 +425,28 @@ function evOpen(id){const e=id?S.d.calendar[id]:{kind:'holiday',from:today(),cla
 /* ----- requests ----- */
 const RTYPE={leave:'Leave',today:'Not coming today',problem:'Timetable problem'};
 function reqCard(r,admin){
-  const when=r.type==='problem'?'':`${h(niceDate(r.from))}${r.to&&r.to!==r.from?' – '+h(niceDate(r.to)):''} · ${PARTS[r.part||'full']}`;
+  const when=r.type==='problem'?'':`${h(niceDate(r.from))}${r.to&&r.to!==r.from?' – '+h(niceDate(r.to)):''} · ${partLabel(r.part)}`;
   const st={pending:'<span class="badge amber">Waiting</span>',approved:'<span class="badge green">Approved</span>',declined:'<span class="badge red">Declined</span>',resolved:'<span class="badge green">Sorted</span>'}[r.status]||'';
   return `<div class="item ${r.status!=='pending'&&admin?'dim':''}"><div class="grow col" style="gap:2px"><div><b>${h(RTYPE[r.type]||r.type)}</b> ${st}</div>${admin?`<div class="small">${h(tName(r.tid))}</div>`:''}${when?`<div class="small">${when}</div>`:''}${r.reason?`<div class="small muted">“${h(r.reason)}”</div>`:''}${r.reply?`<div class="small"><b>School:</b> ${h(r.reply)}</div>`:''}<div class="muted xs">Sent ${h(niceTime(r.at))}</div></div>
-  ${admin&&r.status==='pending'?`<div class="row wrap">${r.type==='problem'?`<button class="btn sm" data-a="req-resolve" data-r="${h(r.id)}">Mark sorted</button>`:`<button class="btn sm" data-a="req-approve" data-r="${h(r.id)}">Approve</button><button class="btn sec sm" data-a="req-decline" data-r="${h(r.id)}">Decline</button>`}</div>`:''}</div>`}
+  ${admin&&r.status==='pending'?`<div class="row wrap">${r.type==='problem'?`<button class="btn sm" data-a="req-resolve" data-r="${h(r.id)}">Mark sorted</button>`:`<button class="btn sec sm" data-a="req-impact" data-r="${h(r.id)}">Check the effect</button><button class="btn sm" data-a="req-arrange" data-r="${h(r.id)}">Approve and arrange cover</button><button class="btn sec sm" data-a="req-approve" data-r="${h(r.id)}">Approve only</button><button class="btn sec sm" data-a="req-decline" data-r="${h(r.id)}">Decline</button>`}</div>`:''}${admin&&r.status==='pending'&&S.ui.impact&&S.ui.impact[r.id]?impactBox(S.ui.impact[r.id]):''}</div>`}
+function impactBox(im){
+  return `<div class="plan-opt" style="flex-basis:100%;margin-top:8px"><b>If you approve</b><ul style="margin:6px 0 0">${im.days.map(x=>x.err?`<li>${h(niceDate(x.date))}: could not be worked out</li>`:!x.lessons?`<li>${h(niceDate(x.date))}: no lessons are affected</li>`:`<li>${h(niceDate(x.date))}: ${plural(x.lessons,'lesson')} in ${plural(x.classes,'class','classes')} need cover. ${x.complete?'Every period can have a teacher':`${plural(x.self,'period')} would be self-study`}${x.joins?`, ${plural(x.joins,'class','classes')} would join another`:''}.${x.complete&&x.supervised?` ${plural(x.supervised,'period')} would only be supervised.`:''}</li>`).join('')}</ul>${im.more?`<p class="muted xs" style="margin:4px 0 0">${im.more} more day${im.more>1?'s':''} not shown.</p>`:''}</div>`;
+}
+function swapDesk(){
+  const list=(S.d.swaps||[]).filter(w=>w.status==='accepted'&&w.date>=today());if(!list.length)return '';
+  return `<section class="card"><h3 style="margin:0 0 6px">Period swaps waiting for you <span class="muted">(${list.length})</span></h3><div class="col">${list.map(w=>`<div class="row between wrap" style="gap:8px"><div class="grow"><b>${h(tName(w.to))}</b> takes <b>${h(tName(w.from))}</b>'s period<div class="small">${h(swapLine(w))}</div>${w.reason?`<div class="small muted">“${h(w.reason)}”</div>`:''}</div><span class="row"><button class="btn sm" data-a="swap-ok" data-id="${h(w.id)}">Approve</button><button class="btn sec sm" data-a="swap-rej" data-id="${h(w.id)}">Not approved</button></span></div>`).join('')}</div></section>`;
+}
+function delegCard(){
+  const dl=(S.d.delegations||[])[0];const me=S.me.role==='admin'&&!S.ui.as;
+  if(!me)return dl&&S.me.deputy?`<div class="banner amber">${ic('key')}<div><b>You are standing in for the principal until ${h(niceDate(dl.to))}.</b> You can approve leave, arrange cover and post notices. Settings, people and PINs stay with the principal.</div></div>`:'';
+  const ts=teacherIds();
+  return `<section class="card col g3"><div><h3 style="margin:0">When the principal is away</h3><p class="muted small" style="margin:2px 0 0">Choose a teacher to take over approvals and cover while you are away. They can not change settings, people or PINs. You can end it any time.</p></div>
+   ${dl?`<div class="row between wrap"><div><b>${h(tName(dl.delegate))}</b> stands in from ${h(niceDate(dl.from))} to ${h(niceDate(dl.to))}</div><button class="btn sec sm" data-a="deleg-end">End it</button></div>`:''}
+   <form id="dgf" class="fgrid" onsubmit="return false"><label class="f">Teacher<select name="dt">${ts.map(t=>opt(t,tName(t))).join('')}</select></label><label class="f">First day<input type="date" name="df" value="${today()}"></label><label class="f">Last day<input type="date" name="dto" value=""></label></form>
+   <div><button class="btn sm" data-a="deleg-save">${dl?'Change the stand-in':'Name a stand-in'}</button></div></section>`;
+}
 function aRequests(){const all=reqList();const pend=all.filter(r=>r.status==='pending'),done=all.filter(r=>r.status!=='pending').slice(0,40);
-  return `<div class="top"><div><h1>Requests</h1><p class="muted small">Leave, "not coming today" and timetable problems sent by teachers from their phones. Approving leave marks them away, so they show in the cover plan.</p></div></div>
+  return notifCard()+delegCard()+swapDesk()+`<div class="top"><div><h1>Approval centre</h1><p class="muted small">Leave, "not coming today" and timetable problems sent by teachers. "Check the effect" shows what approving would mean for the whole school before you decide. Nothing is saved until you press a button.</p></div></div>
   <h2>Waiting (${pend.length})</h2>${pend.length?`<div class="col">${pend.map(r=>reqCard(r,true)).join('')}</div>`:'<p class="muted">Nothing waiting.</p>'}
   ${done.length?`<h2>Earlier</h2><div class="col">${done.map(r=>reqCard(r,true)).join('')}</div>`:''}`}
 

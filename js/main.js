@@ -80,8 +80,8 @@ function draw(){
     const id=S.ui.as||S.me.id;
     if(role==='admin'){const tab=ATABS.some(t=>t[0]===S.ui.tab)?S.ui.tab:'today';S.ui.tab=tab;
       html=adminShell({today:aToday,timetable:aTimetable,cover:aCover,calendar:aCalendar,requests:aRequests,notices:aNotices,people:aPeople,setup:aSetup}[tab]())}
-    else if(role==='teacher'){const tab=TTABS.some(t=>t[0]===S.ui.tab)?S.ui.tab:'day';S.ui.tab=tab;
-      html=phoneShell(tName(id),id,TTABS,{day:()=>tDay(id),week:()=>tWeek(id),leave:()=>tLeave(id),cal:()=>`<h1>Calendar</h1>${calList(false)}`,notices:()=>`<h1>Notices</h1>${noticeList(false)}`}[tab]())}
+    else if(role==='teacher'){const tab=tTabs().some(t=>t[0]===S.ui.tab)?S.ui.tab:'day';S.ui.tab=tab;
+      html=phoneShell(tName(id),id,tTabs(),{office:()=>tOffice(),day:()=>tDay(id),week:()=>tWeek(id),leave:()=>tLeave(id),cal:()=>`<h1>Calendar</h1>${calList(false)}`,notices:()=>`<h1>Notices</h1>${noticeList(false)}`}[tab]())}
     else{const tab=STABS.some(t=>t[0]===S.ui.tab)?S.ui.tab:'periods';S.ui.tab=tab;
       const cid=S.ui.as?S.d.people[S.ui.as]?.class_id:S.me.class_id;const nm=S.ui.as?S.d.people[S.ui.as]?.name:S.me.name;
       html=phoneShell(nm||id,cid?cName(cid):id,STABS,{periods:()=>sPeriods(cid),cal:()=>`<h1>Calendar</h1>${calList(false)}`,notices:()=>`<h1>Notices</h1>${noticeList(false)}`}[tab]())}
@@ -162,21 +162,41 @@ const A={
   'whatif':d=>{S.ui.whatif=d.k;render()},
   'plan-use':async d=>{const date=d.d,i=+d.i;let r;try{r=absencePlan(date,engineAway(date))}catch(e){toast('Could not work this out again. Please try once more.','err');return}
     const o=r.options[i];if(!o||(r.checked[i]&&r.checked[i].length)){toast('This arrangement cannot be saved.','err');return}
-    const absent={};for(const x of r.impact)absent[x.cid+'|'+x.p]=x.tid;
-    const di=dayIdx(date),rows=[],merges=[];
-    for(const a of o.assignments){
-      if(a.kind==='sub')for(const c of a.classes)rows.push({date,cid:c,p:a.p,absent:absent[c+'|'+a.p]||a.from||'',sub:a.tid,self:false,subj:a.sid||'',r:''});
-      else if(a.kind==='none')rows.push({date,cid:a.cid,p:a.p,absent:absent[a.cid+'|'+a.p]||a.from||'',sub:'',self:true,subj:a.sid||'',r:''});
-      else if(a.kind==='merge'){const own=(cellsOf('live',a.cid)[di+'-'+a.p])||{};
-        merges.push({cid:a.cid,host:a.host,p:a.p,hs:a.hostSid||'',ht:a.hostTid||'',gs:a.released?(own.s||''):(a.sid||own.s||''),absent:a.released?(own.t||''):(absent[a.cid+'|'+a.p]||a.from||''),freed:a.released?(a.freed||''):'',lesson:a.lesson==='delivered'?'delivered':'replaced'})}}
-    const nSelf=rows.filter(x=>x.self).length;
+    const {rows,merges}=planPayload(date,r,i);const nSelf=rows.filter(x=>x.self).length;
     confirmBox('Use this arrangement?',`${plural(rows.length,'period')} will be saved for ${niceDate(date)}${nSelf?` (${plural(nSelf,'period')} as self-study)`:''}${merges.length?` and ${plural(merges.length,'class','classes')} will join another class`:''}. Teachers and students will see it on their phone. You can change or cancel any of it afterwards.`,'Use it',async()=>{
       for(const x of rows)S.d.covers[`${x.date}_${x.cid}_${x.p}`]=x;render();
       if((await call('slotify_apply_plan',{p_date:date,p_covers:rows,p_merges:merges})).ok)toast(`Saved ${plural(rows.length,'period')}${merges.length?` and ${plural(merges.length,'join')}`:''}.`)},false)},
+  /* approval centre: look at the whole-school effect first, then approve (and optionally arrange cover in one go) */
+  'req-impact':d=>{const r=S.d.requests.find(x=>x.id===d.r);if(!r)return;S.ui.impact=S.ui.impact||{};S.ui.impact[r.id]=requestImpact(r);render()},
+  'req-arrange':d=>{const r=S.d.requests.find(x=>x.id===d.r);if(!r)return;const ds=schoolDaysBetween(r.from,r.to).slice(0,7);
+    if(!ds.length){toast('No school days in that range.','err');return}
+    const plans=ds.map(date=>{const p=absencePlan(date,requestAway(r,date));return{date,p,pay:p.options.length&&!(p.checked[0]&&p.checked[0].length)?planPayload(date,p,0):{rows:[],merges:[]}}});
+    const nRows=plans.reduce((a,x)=>a+x.pay.rows.length,0),nSelf=plans.reduce((a,x)=>a+x.pay.rows.filter(y=>y.self).length,0),nJoin=plans.reduce((a,x)=>a+x.pay.merges.length,0);
+    confirmBox('Approve and arrange cover?',`${tName(r.tid)} will be marked away for ${plural(ds.length,'day')}. Slotify will save the recommended cover: ${plural(nRows,'period')}${nSelf?` (${nSelf} as self-study)`:''}${nJoin?`, ${plural(nJoin,'join')}`:''}. Teachers and students will see it. You can change any of it afterwards.`,'Approve and save',async()=>{
+      if(!(await call('slotify_decide',{p_id:r.id,p_status:'approved',p_reply:'',p_dates:ds})).ok)return;
+      let bad=0;for(const x of plans){if(!x.pay.rows.length&&!x.pay.merges.length)continue;if(!(await call('slotify_apply_plan',{p_date:x.date,p_covers:x.pay.rows,p_merges:x.pay.merges})).ok)bad++}
+      toast(bad?`Approved, but ${plural(bad,'day')} could not be arranged. Open the cover plan.`:`Approved and cover saved for ${plural(ds.length,'day')}.`,bad?'err':undefined)},false)},
+  'deleg-save':async()=>{const F=document.getElementById('dgf');const t=F.elements.dt.value,from=F.elements.df.value,to=F.elements.dto.value||from;if(!t||!from){toast('Choose a teacher and the first day.','err');return}
+    if(to<from){toast('The last day cannot be before the first.','err');return}
+    if((await call('slotify_set_delegate',{p_delegate:t,p_from:from,p_to:to})).ok)toast(`${tName(t)} will stand in from ${niceDate(from)} to ${niceDate(to)}.`)},
+  'deleg-end':()=>confirmBox('End the stand-in?','The teacher goes back to a normal teacher account straight away.','End it',()=>call('slotify_revoke_delegate',{})),
+  'notif-ack':async d=>{await call('slotify_ack',{p_id:d.id})},
+  'notif-read':async()=>{await call('slotify_mark_read',{p_ids:null})},
+  'swap-open':d=>{if(S.ui.as){toast('This is a preview — teachers ask from their own phone.');return}swapOpen(d.c,+d.p)},
+  'swap-send':async()=>{const c=S.ui.swapCtx;const b=fv('back');const [bc,bp]=b?b.split('|'):['',''];
+    const p={date:c.date,cid:c.cid,p:c.p,to:fv('to'),reason:fv('reason'),back_class:bc,back_p:bp};closeModal();
+    if((await call('slotify_ask_swap',{p})).ok)toast('Sent. You will see the answer here.')},
+  'swap-yes':async d=>{if((await call('slotify_answer_swap',{p_id:d.id,p_accept:true})).ok)toast('Thank you. The office will approve it.')},
+  'swap-no':async d=>{await call('slotify_answer_swap',{p_id:d.id,p_accept:false})},
+  'swap-cancel':d=>confirmBox('Cancel this swap?','Your colleague is told.','Cancel the swap',()=>call('slotify_cancel_swap',{p_id:d.id})),
+  'swap-ok':async d=>{if((await call('slotify_decide_swap',{p_id:d.id,p_approve:true})).ok)toast('Approved. It is saved as cover.')},
+  'swap-rej':async d=>{await call('slotify_decide_swap',{p_id:d.id,p_approve:false})},
+  'otab':d=>{S.ui.otab=d.k;render()},
   'merge-cancel':d=>confirmBox('Cancel this join?','The class goes back to its own lesson. Any cover you saved stays as it is, so check it afterwards.','Cancel the join',()=>call('slotify_cancel_merge',{p_id:d.id})),
   'missed-set':async d=>{if((await call('slotify_set_missed',{p_id:d.id,p_status:d.st,p_note:'',p_made_up_on:d.st==='made_up'?today():null})).ok)toast(d.st==='made_up'?'Marked as made up.':'Marked as not needed.')},
   'whatif-clear':()=>{S.ui.whatif=null;render()},
-  'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=fv('part'),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
+  'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=partValue(),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
+    if(!part){toast('Choose at least one period.','err');return}
     const ds=schoolDaysBetween(from,to);if(!ds.length){toast('No school days in those dates.','err');return}closeModal();
     if((await call('slotify_set_absences',{p_teacher:tid,p_dates:ds,p_part:part,p_why:why})).ok)toast(`${tName(tid)} marked away for ${plural(ds.length,'day')}.`)},
   'away-del':d=>{const a=S.d.absences[d.k];if(!a)return;confirmBox('Remove this absence?',`${tName(a.tid)} will no longer be marked away on ${niceDate(a.date)}. Covers already given for them that day are removed too.`,'Remove',()=>call('slotify_delete_absence',{p_id:d.k}))},
@@ -300,13 +320,14 @@ const A={
     download(`slotify-timetable-${today()}.csv`,rows.map(r=>r.map(x=>`"${String(x??'').replace(/"/g,'""')}"`).join(',')).join('\n'),'text/csv')},
   /* teacher */
   'req-new':d=>{if(S.ui.as){toast('This is a preview — teachers send this from their own phone.');return}reqOpen(d.t)},
-  'req-save':async()=>{const type=fv('type');const p={type,from:fv('from')||today(),to:fv('to')||'',part:fv('part')||'full',reason:fv('reason')};
+  'req-save':async()=>{const type=fv('type');const p={type,from:fv('from')||today(),to:fv('to')||'',part:partValue(),reason:fv('reason')};
+    if(type!=='problem'&&!p.part){toast('Choose at least one period.','err');return}
     if(p.to&&p.to<p.from)p.to=p.from;if(type==='problem'&&!p.reason){toast('Say what the problem is.','err');return}
     closeModal();if((await call('slotify_send_request',{p})).ok)toast('Sent to the office.')},
   'note-open':d=>{if(S.ui.as){toast('This is a preview — teachers add notes from their own phone.');return}noteOpen(d.c,+d.p)},
   'note-save':async()=>{const text=fv('text'),cid=fv('cid'),p=+fv('p');closeModal();if((await call('slotify_save_note',{p_date:S.ui.tdate,p_class:cid,p_period:p,p_text:text})).ok)toast(text?'Note saved.':'Note removed.')},
 };
-const CH={
+const CH={swapto:t=>{const b=document.getElementById('swap-back');if(b)b.innerHTML=swapBackOptions(t)},partsel:v=>{const b=document.getElementById('pp-box');if(b)b.hidden=v!=='periods'},
   cls:v=>{S.ui.cls=v;render()},tch:v=>{S.ui.tch=v;render()},freeday:v=>{S.ui.freeDay=+v;render()},
   'date-pick':(v,d)=>{if(v){S.ui[d.f]=v;render()}},
   'cell-re':()=>{const e=S.cellEdit;openCell(e.cid,e.k,{s:fv('s'),t:fv('t'),r:fv('r')})},

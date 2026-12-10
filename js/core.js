@@ -49,7 +49,7 @@ refresh:'<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 1
 const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]||''}</svg>`;
 
 /* ---------- state ---------- */
-const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],merges:[],missed:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
+const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],merges:[],missed:[],notifications:[],delegations:[],swaps:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
 const S={
   token:null,me:null,stamp:0,loaded:false,offline:false,savedAt:null,lastPin:null,
   d:emptyData(),
@@ -148,7 +148,14 @@ const inRange=(date,ev)=>date>=ev.from&&date<=(ev.to||ev.from);
 function eventsOn(date){return Object.entries(S.d.calendar).filter(([,e])=>inRange(date,e)).map(([id,e])=>({id,...e}))}
 function closedOn(date){return eventsOn(date).find(e=>e.kind==='holiday'&&!(e.classes||[]).length)}
 function classOut(date,cid){return eventsOn(date).find(e=>['holiday','event','exam'].includes(e.kind)&&(e.classes||[]).includes(cid))}
-function partCovers(part,p){if(!part||part==='full')return true;const la=lunchAfter()||Math.ceil(periods().length/2);return part==='first'?p<=la:p>la}
+const partList=part=>/^p:/.test(part||'')?part.slice(2).split(',').map(Number).filter(Boolean):null;
+const partLabel=part=>{const l=partList(part);return l?'Periods '+l.join(', '):(PARTS[part||'full']||'Full day')};
+/* the "part of day" picker: whole day, halves, or chosen periods */
+function partPicker(cur){const n=Math.max(...days().map((_,i)=>nPeriods(i)),1);const sel=partList(cur)?'periods':(cur||'full');
+  return `<label class="f">Part of day<select name="part" data-ch="partsel">${Object.entries(PARTS).map(([k,l])=>opt(k,l,k===sel)).join('')}${opt('periods','Selected periods',sel==='periods')}</select></label>
+  <div class="f" id="pp-box" ${sel==='periods'?'':'hidden'}><span>Which periods?</span><div class="row wrap">${Array.from({length:n},(_,i)=>`<label class="check"><input type="checkbox" name="pp" value="${i+1}" ${(partList(cur)||[]).includes(i+1)?'checked':''}>P${i+1}</label>`).join('')}</div></div>`}
+function partValue(){const v=fv('part')||'full';if(v!=='periods')return v;const l=fvAll('pp');return l.length?'p:'+l.join(','):''}
+function partCovers(part,p){if(!part||part==='full')return true;const pl=partList(part);if(pl)return pl.includes(p);const la=lunchAfter()||Math.ceil(periods().length/2);return part==='first'?p<=la:p>la}
 function awayOn(date){
   const m={};
   for(const [id,a] of Object.entries(S.d.absences))if(a.date===date)m[a.tid]={part:a.part||'full',why:a.why||'Away',pending:false,id};
@@ -254,6 +261,77 @@ function absencePlan(date,away){
   const ctx=engineCtx();const r=Engine.planDay(ctx,date,away);
   r.checked=r.options.map(o=>Engine.validate(ctx,date,away,o));
   return r;
+}
+
+
+/* ---------- approval centre helpers ---------- */
+/* what the engine needs to know about a teacher being away for one request on one date */
+function requestAway(r,date){
+  const a={...engineAway(date)};const di=dayIdx(date);
+  a[r.tid]=!r.part||r.part==='full'?'all':{periods:Array.from({length:nPeriods(di)},(_,k)=>k+1).filter(p=>partCovers(r.part,p))};
+  return a;
+}
+/* a short, honest summary of what approving would mean, day by day (nothing is saved) */
+function requestImpact(r){
+  const days=schoolDaysBetween(r.from,r.to);const out=[];
+  for(const date of days.slice(0,7)){
+    let p;try{p=absencePlan(date,requestAway(r,date))}catch(e){out.push({date,err:true});continue}
+    const su=p.summary||{lessons:0,classes:0},best=p.options[0];
+    out.push({date,lessons:su.lessons||0,classes:su.classes||0,complete:!!p.complete,self:best?best.stats.unresolved:0,supervised:best?best.stats.supervised:0,joins:best?best.stats.merges+best.stats.released:0,why:p.why.slice(0,2)});
+  }
+  return{days:out,more:Math.max(0,days.length-7)};
+}
+/* turn one option of a plan into the rows the database saves */
+function planPayload(date,r,i){
+  const o=r.options[i];const absent={};for(const x of r.impact)absent[x.cid+'|'+x.p]=x.tid;
+  const di=dayIdx(date),rows=[],merges=[];
+  for(const a of o.assignments){
+    if(a.kind==='sub')for(const c of a.classes)rows.push({date,cid:c,p:a.p,absent:absent[c+'|'+a.p]||a.from||'',sub:a.tid,self:false,subj:a.sid||'',r:''});
+    else if(a.kind==='none')rows.push({date,cid:a.cid,p:a.p,absent:absent[a.cid+'|'+a.p]||a.from||'',sub:'',self:true,subj:a.sid||'',r:''});
+    else if(a.kind==='merge'){const own=(cellsOf('live',a.cid)[di+'-'+a.p])||{};
+      merges.push({cid:a.cid,host:a.host,p:a.p,hs:a.hostSid||'',ht:a.hostTid||'',gs:a.released?(own.s||''):(a.sid||own.s||''),absent:a.released?(own.t||''):(absent[a.cid+'|'+a.p]||a.from||''),freed:a.released?(a.freed||''):'',lesson:a.lesson==='delivered'?'delivered':'replaced'})}}
+  return{rows,merges};
+}
+
+/* ---------- swaps: one teacher asks another to take a period ---------- */
+function freeTeachersAt(date,p,except){
+  const di=dayIdx(date);if(di<0)return [];
+  return teacherIds().filter(t=>t!==except&&!teacherDay('live',t,di).some(x=>x.p===p)
+    &&!coversOn(date).some(c=>c.sub===t&&+c.p===p)&&!((awayOn(date)[t])&&awayAt(awayOn(date)[t],p)));
+}
+const SWAPST={asked:'Waiting for the colleague',accepted:'Waiting for the office',declined:'Declined',approved:'Approved',rejected:'Not approved',cancelled:'Cancelled'};
+const swapLine=w=>`${niceDate(w.date)} · P${w.p} · ${cName(w.cid)}${w.bcid?` (and ${cName(w.bcid)} P${w.bp} in return)`:''}`;
+function swapInbox(tid){
+  const mine=(S.d.swaps||[]).filter(w=>w.to===tid&&w.status==='asked'&&w.date>=today());
+  const sent=(S.d.swaps||[]).filter(w=>w.from===tid&&['asked','accepted'].includes(w.status)&&w.date>=today());
+  if(!mine.length&&!sent.length)return '';
+  return `<section class="card" id="swaps"><h3 style="margin:0 0 6px">Period swaps</h3><div class="col">
+   ${mine.map(w=>`<div class="row between wrap" style="gap:8px"><div class="grow"><b>${h(tName(w.from))}</b> asks you to take<div class="small">${h(swapLine(w))}</div>${w.reason?`<div class="small muted">“${h(w.reason)}”</div>`:''}</div><span class="row"><button class="btn sm" data-a="swap-yes" data-id="${h(w.id)}">Yes, I can</button><button class="btn sec sm" data-a="swap-no" data-id="${h(w.id)}">No</button></span></div>`).join('')}
+   ${sent.map(w=>`<div class="row between wrap" style="gap:8px"><div class="grow">You asked <b>${h(tName(w.to))}</b><div class="small">${h(swapLine(w))}</div><div class="small muted">${h(SWAPST[w.status])}</div></div><button class="btn ghost sm" data-a="swap-cancel" data-id="${h(w.id)}">Cancel</button></div>`).join('')}</div></section>`;
+}
+function swapOpen(cid,p){
+  const date=S.ui.tdate,me=S.ui.as||S.me.id;const free=freeTeachersAt(date,p,me);
+  if(!free.length){toast('Nobody is free in that period.','err');return}
+  S.ui.swapCtx={date,cid,p};
+  modal(`Ask someone to take P${p}`,`<p class="small">${h(cName(cid))} · ${h(niceDate(date))}. Only teachers who are free in that period are listed. Your colleague answers first, then the office approves.</p>
+   <label class="f">Who<select name="to" data-ch="swapto">${free.map(t=>opt(t,tName(t))).join('')}</select></label>
+   <label class="f">In return, take one of their lessons <span class="hint">(optional)</span><select name="back" id="swap-back">${swapBackOptions(free[0])}</select></label>
+   <label class="f">Reason (optional)<input type="text" name="reason" maxlength="200"></label>`,
+   `<button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="swap-send">${ic('send')}Send</button>`);
+}
+function swapBackOptions(t){
+  const {date,p}=S.ui.swapCtx;const di=dayIdx(date),me=S.ui.as||S.me.id;
+  const mineBusy=teacherDay('live',me,di).map(x=>x.p);
+  const opts=teacherDay('live',t,di).filter(x=>x.p!==p&&!mineBusy.includes(x.p)).map(x=>opt(x.cid+'|'+x.p,`P${x.p} · ${cName(x.cid)} · ${sName(x.s)}`));
+  return opt('','No, just this period')+opts.join('');
+}
+
+/* ---------- notifications ---------- */
+const NOTE_ICON={cover:'swap',cover_cancelled:'info',join:'info',request_new:'inbox',request_decided:'check',delegate:'key'};
+function notifCard(){
+  const list=(S.d.notifications||[]);const fresh=list.filter(n=>!n.read||(n.ack&&!n.acked));
+  if(!fresh.length)return '';
+  return `<section class="card" id="notifs"><div class="row between wrap"><h3 style="margin:0">New for you <span class="muted">(${fresh.length})</span></h3><button class="btn ghost sm" data-a="notif-read">Mark all read</button></div><div class="col" style="margin-top:6px">${fresh.slice(0,8).map(n=>`<div class="row between wrap" style="gap:8px"><div class="grow"><b>${h(n.title)}</b>${n.body?`<div class="small muted">${h(n.body)}</div>`:''}</div>${n.ack&&!n.acked?`<button class="btn sm" data-a="notif-ack" data-id="${h(n.id)}">Got it</button>`:''}</div>`).join('')}</div></section>`;
 }
 
 /* ---------- ui primitives ---------- */

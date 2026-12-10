@@ -192,6 +192,102 @@ st, _ = rpc('slotify_set_covers', p_token=tok, p_rows=[{'date': D, 'cid': '3', '
 ok(sql("select count(*) from app.missed where date='%s'" % D) == '0', 'removing a cover and cancelling a join clears the open missed lessons')
 st, d = rpc('slotify_data', p_token=tok); acts = [a['action'] for a in d['audit']]
 ok('plan_apply' in acts and 'merge_cancel' in acts and 'missed_set' in acts, 'the audit trail records the arrangement, the cancel and the missed-lesson change')
+
+# --- Phase 5: selected-period absences, stand-in for the principal, notifications ---
+def teacher_token(name):
+    st, pin = rpc('slotify_reset_pin', p_token=tok, p_id=tid[name]); return rpc('slotify_login', p_id=tid[name], p_pin=pin)[1]['token']
+ttok = teacher_token('Rajeshwari'); dtok = teacher_token('Meena')
+st, _ = rpc('slotify_set_absences', p_token=tok, p_teacher=tid['Preetik'], p_dates=[D], p_part='p:3,4', p_why='Training'); ok(st in (200, 204), 'an absence for selected periods is accepted')
+ok(sql("select part from app.absences where teacher_id='%s'" % tid['Preetik']) == 'p:3,4', 'the selected periods are stored')
+for bad in ['p:0', 'p:3,', 'bogus', 'p:1,2,3,4,5,6,7,8,9,10,11,12,13']:
+    st, _ = rpc('slotify_set_absences', p_token=tok, p_teacher=tid['Preetik'], p_dates=[D], p_part=bad, p_why='x'); ok(st == 400, 'a bad part of day is refused: ' + bad)
+st, _ = rpc('slotify_send_request', p_token=ttok, p={'type': 'leave', 'from': D, 'to': D, 'part': 'p:2,3', 'reason': 'Doctor'}); ok(st in (200, 204), 'a teacher can ask for leave for selected periods')
+st, _ = rpc('slotify_send_request', p_token=ttok, p={'type': 'leave', 'from': D, 'to': D, 'part': 'zzz', 'reason': ''}); ok(st == 400, 'a teacher cannot send a bad part of day')
+st, _ = rpc('slotify_send_request', p_token=ttok, p={'type': 'hack', 'from': D, 'to': D, 'part': 'full', 'reason': ''}); ok(st == 400, 'a teacher cannot send an unknown request type')
+st, d = rpc('slotify_data', p_token=tok)
+ok(any(n['kind'] == 'request_new' and 'Rajeshwari' in n['title'] or 'asked for leave' in n['title'] for n in d['notifications']), 'the office is notified about a new request')
+req = [r for r in d['requests'] if r['tid'] == tid['Rajeshwari'] and r['status'] == 'pending'][0]['id']
+st, _ = rpc('slotify_decide', p_token=dtok, p_id=req, p_status='approved', p_reply='', p_dates=[D]); ok(st == 400, 'a teacher who is not standing in cannot approve')
+st, _ = rpc('slotify_set_delegate', p_token=dtok, p_delegate=tid['Meena'], p_from=D, p_to=D); ok(st == 400, 'a teacher cannot name a stand-in')
+st, _ = rpc('slotify_set_delegate', p_token=stud, p_delegate=tid['Meena'], p_from=D, p_to=D); ok(st == 400, 'a student cannot name a stand-in')
+today = datetime.date.today().isoformat(); later = (datetime.date.today() + datetime.timedelta(days=3)).isoformat(); future = (datetime.date.today() + datetime.timedelta(days=10)).isoformat()
+st, _ = rpc('slotify_set_delegate', p_token=tok, p_delegate=tid['Meena'], p_from=future, p_to=future); ok(st in (200, 204), 'the principal can name a stand-in for later dates')
+st, d = rpc('slotify_data', p_token=dtok); ok(d['me']['deputy'] is False, 'before the dates begin, the stand-in has no extra rights')
+st, _ = rpc('slotify_decide', p_token=dtok, p_id=req, p_status='approved', p_reply='', p_dates=[D]); ok(st == 400, 'and cannot approve yet')
+st, _ = rpc('slotify_set_delegate', p_token=tok, p_delegate=tid['Meena'], p_from=today, p_to=later); ok(st in (200, 204), 'the principal can name a stand-in from today')
+ok(sql("select count(*) from app.delegations where not revoked") == '1', 'a new stand-in replaces the old one')
+st, d = rpc('slotify_data', p_token=dtok); ok(d['me']['deputy'] is True and d['me']['role'] == 'teacher', 'the stand-in is still a teacher, with the office switched on')
+ok(any(r['id'] == req for r in d['requests']), 'the stand-in sees every request')
+ok(any(n['kind'] == 'delegate' and n['ack'] and not n['acked'] for n in d['notifications']), 'the stand-in is told, and must acknowledge')
+nid = [n['id'] for n in d['notifications'] if n['kind'] == 'delegate'][0]
+st, _ = rpc('slotify_ack', p_token=tok, p_id=nid); ok(st == 400, 'nobody else can acknowledge for them')
+st, _ = rpc('slotify_ack', p_token=dtok, p_id=nid); ok(sql("select count(*) from app.notifications where id='%s' and ack_at is not null" % nid) == '1', 'the stand-in can acknowledge')
+st, _ = rpc('slotify_decide', p_token=dtok, p_id=req, p_status='approved', p_reply='OK', p_dates=[D]); ok(st in (200, 204), 'the stand-in can approve leave')
+ok(sql("select part from app.absences where teacher_id='%s' and date='%s'" % (tid['Rajeshwari'], D)) == 'p:2,3', 'approving selected-period leave marks only those periods')
+st, d = rpc('slotify_data', p_token=ttok); ok(any(n['kind'] == 'request_decided' and 'approved' in n['title'] for n in d['notifications']), 'the teacher is told the answer')
+for fn, args in [('slotify_publish', {'p_note': 'x'}), ('slotify_reset_pin', {'p_id': tid['UMA']}), ('slotify_save_merge_rule', {'p_subject': 'maths', 'p_classes': [], 'p_max': 0, 'p_note': ''}),
+                 ('slotify_delete_item', {'p_kind': 'subjects', 'p_id': 'maths'}), ('slotify_revoke_delegate', {})]:
+    st, _ = rpc(fn, p_token=dtok, **args); ok(st == 400, 'the stand-in cannot use ' + fn)
+st, _ = rpc('slotify_apply_plan', p_token=dtok, p_date=D, p_covers=[{'date': D, 'cid': '3', 'p': 2, 'absent': tid['Rajeshwari'], 'sub': tid['Bhumi'], 'self': False, 'subj': 'maths', 'r': ''}], p_merges=[])
+ok(st in (200, 204), 'the stand-in can arrange cover')
+btok = teacher_token('Bhumi'); st, d = rpc('slotify_data', p_token=btok)
+ok(any(n['kind'] == 'cover' and n['ack'] and not n['acked'] for n in d['notifications']), 'the cover teacher is notified and must acknowledge')
+st, _ = rpc('slotify_set_covers', p_token=dtok, p_rows=[{'date': D, 'cid': '3', 'p': 2, 'absent': tid['Rajeshwari'], 'sub': tid['Anil'], 'self': False, 'subj': 'maths', 'r': ''}])
+st, d = rpc('slotify_data', p_token=btok); ok(any(n['kind'] == 'cover_cancelled' for n in d['notifications']), 'a teacher whose cover was taken away is told')
+nids = [n['id'] for n in d['notifications'] if not n['read']]
+st, _ = rpc('slotify_mark_read', p_token=btok, p_ids=None); st, d = rpc('slotify_data', p_token=btok); ok(all(n['read'] for n in d['notifications']), 'everything can be marked read')
+st, d = rpc('slotify_data', p_token=stud); ok(all(n['kind'] not in ('cover', 'request_new') for n in d['notifications']), 'a student gets none of the staff notifications')
+st, _ = rpc('slotify_revoke_delegate', p_token=tok); st, _ = rpc('slotify_decide', p_token=dtok, p_id=req, p_status='declined', p_reply='', p_dates=[]); ok(st == 400, 'once the principal ends it, the stand-in has no rights')
+st, d = rpc('slotify_data', p_token=tok); ok(d['delegations'] == [], 'no stand-in is listed after it ends')
+
+# --- Phase 6: a teacher asks another to take a period (one way, or a two-way swap) ---
+D2 = (dd + datetime.timedelta(days=7)).isoformat(); D3 = (dd + datetime.timedelta(days=14)).isoformat(); PAST = (datetime.date.today() - datetime.timedelta(days=3)).isoformat()
+utok = teacher_token('UMA')
+free1 = sql("select id from app.people where role='teacher' and active and id<>'%s' and app.teacher_free(id,'%s',1) order by id limit 1" % (UMA, D2))
+busy1 = sql("select teacher_id from app.slots_live where day=0 and period=1 and teacher_id<>'%s' limit 1" % UMA)
+ask = {'date': D2, 'cid': '2', 'p': 1, 'to': free1, 'reason': 'Dentist'}
+st, _ = rpc('slotify_ask_swap', p_token=stud, p=ask); ok(st == 400, 'a student cannot ask for a swap')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'cid': '3'}); ok(st == 400, 'a teacher cannot give away a lesson that is not theirs')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'to': busy1}); ok(st == 400, 'a swap to a teacher who already has a class then is refused')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'date': PAST}); ok(st == 400, 'a swap in the past is refused')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'to': UMA}); ok(st == 400, 'a teacher cannot ask themselves')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p=ask); ok(st in (200, 204), 'a teacher can ask a free colleague to take a period')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p=ask); ok(st == 400, 'the same period cannot be asked twice')
+xtok = teacher_token(sql("select name from app.people where id='%s'" % free1)) if False else None
+st, pin = rpc('slotify_reset_pin', p_token=tok, p_id=free1); xtok = rpc('slotify_login', p_id=free1, p_pin=pin)[1]['token']
+st, d = rpc('slotify_data', p_token=xtok); ok(any(n['kind'] == 'swap_ask' for n in d['notifications']) and len(d['swaps']) == 1, 'the colleague is told, and sees the ask')
+sw = d['swaps'][0]['id']
+st, _ = rpc('slotify_answer_swap', p_token=ttok, p_id=sw, p_accept=True); ok(st == 400, 'someone else cannot answer for the colleague')
+st, _ = rpc('slotify_decide_swap', p_token=xtok, p_id=sw, p_approve=True); ok(st == 400, 'a teacher cannot approve a swap')
+st, _ = rpc('slotify_decide_swap', p_token=tok, p_id=sw, p_approve=True); ok(st == 400, 'the office cannot approve before the colleague agrees')
+st, _ = rpc('slotify_answer_swap', p_token=xtok, p_id=sw, p_accept=True); ok(st in (200, 204), 'the colleague accepts')
+st, d = rpc('slotify_data', p_token=tok); ok(any(n['kind'] == 'swap_new' for n in d['notifications']) and any(w['status'] == 'accepted' for w in d['swaps']), 'the office is told it is waiting for approval')
+st, _ = rpc('slotify_decide_swap', p_token=tok, p_id=sw, p_approve=True); ok(st in (200, 204), 'the office approves')
+ok(sql("select sub_id||'/'||absent_id from app.covers where date='%s' and class_id='2' and period=1" % D2) == free1 + '/' + UMA, 'approval saves the cover: the colleague takes the class, UMA is the absent teacher')
+st, d = rpc('slotify_data', p_token=xtok); ok(any(n['kind'] == 'cover' and n['ack'] for n in d['notifications']), 'the colleague gets the cover duty to acknowledge')
+st, _ = rpc('slotify_answer_swap', p_token=xtok, p_id=sw, p_accept=False); ok(st == 400, 'a finished swap cannot be answered again')
+# two-way
+row = sql("select a.teacher_id||'|'||a.class_id||'|'||a.period||'|'||b.teacher_id||'|'||b.class_id||'|'||b.period from app.slots_live a join app.slots_live b on a.day=0 and b.day=0 and a.period<>b.period and a.teacher_id<>b.teacher_id "
+          "where app.teacher_free(b.teacher_id,'%s',a.period) and app.teacher_free(a.teacher_id,'%s',b.period) order by 1 limit 1" % (D3, D3))
+at, ac, ap, bt, bc, bp = row.split('|')
+st, pin = rpc('slotify_reset_pin', p_token=tok, p_id=at); atok = rpc('slotify_login', p_id=at, p_pin=pin)[1]['token']
+st, pin = rpc('slotify_reset_pin', p_token=tok, p_id=bt); btok2 = rpc('slotify_login', p_id=bt, p_pin=pin)[1]['token']
+st, _ = rpc('slotify_ask_swap', p_token=atok, p={'date': D3, 'cid': ac, 'p': int(ap), 'to': bt, 'back_class': bc, 'back_p': int(bp)}); ok(st in (200, 204), 'a two-way swap can be asked')
+st, _ = rpc('slotify_ask_swap', p_token=atok, p={'date': D3, 'cid': ac, 'p': int(ap), 'to': bt, 'back_class': bc}); ok(st == 400, 'a half-filled return lesson is refused')
+sw2 = sql("select id from app.swaps where date='%s'" % D3)
+st, _ = rpc('slotify_answer_swap', p_token=btok2, p_id=sw2, p_accept=True); st, _ = rpc('slotify_decide_swap', p_token=tok, p_id=sw2, p_approve=True)
+ok(sql("select count(*) from app.covers where date='%s' and ((class_id='%s' and sub_id='%s') or (class_id='%s' and sub_id='%s'))" % (D3, ac, bt, bc, at)) == '2', 'a two-way swap saves both covers')
+# decline, reject, cancel
+D4 = (dd + datetime.timedelta(days=21)).isoformat()
+utok = teacher_token('UMA')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'date': D4}); sw3 = sql("select id from app.swaps where date='%s'" % D4)
+st, _ = rpc('slotify_answer_swap', p_token=xtok, p_id=sw3, p_accept=False); ok(sql("select status from app.swaps where id='%s'" % sw3) == 'declined', 'a colleague can decline')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'date': D4}); sw4 = sql("select id from app.swaps where date='%s' and status='asked'" % D4)
+st, _ = rpc('slotify_cancel_swap', p_token=ttok, p_id=sw4); ok(st == 400, 'someone else cannot cancel a swap')
+st, _ = rpc('slotify_cancel_swap', p_token=utok, p_id=sw4); ok(sql("select status from app.swaps where id='%s'" % sw4) == 'cancelled', 'the person who asked can cancel')
+st, _ = rpc('slotify_ask_swap', p_token=utok, p={**ask, 'date': D4}); sw5 = sql("select id from app.swaps where date='%s' and status='asked'" % D4)
+st, _ = rpc('slotify_answer_swap', p_token=xtok, p_id=sw5, p_accept=True); st, _ = rpc('slotify_decide_swap', p_token=tok, p_id=sw5, p_approve=False)
+ok(sql("select status from app.swaps where id='%s'" % sw5) == 'rejected' and sql("select count(*) from app.covers where date='%s'" % D4) == '0', 'a rejected swap saves nothing')
 st, e = rpc('slotify_delete_merge_rule', p_token=stud, p_subject='maths'); ok(st == 400, 'a student cannot delete a merge rule')
 rpc('slotify_delete_merge_rule', p_token=tok, p_subject='pt')
 ok(sql("select count(*) from app.merge_rules where subject_id='pt'") == '0', 'admin can delete a merge rule')
