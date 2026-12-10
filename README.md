@@ -207,3 +207,13 @@ To try it locally: `python3 -m http.server` in this folder and open `http://loca
 ## License
 
 MIT — free to use, copy and change. See [LICENSE](LICENSE).
+
+
+## Phase 3 (rules, quieter warnings, saving a cover plan)
+
+- **Warnings:** the "N periods in a row" warning is gone (it can never be met with one subject per teacher and 7 periods). Clashes and "who can cover" remain.
+- **Where lessons sit:** the generator keeps PT and Activity on Saturday and Revision in the last weekday period, wherever the school already holds them.
+- **Rooms:** only PT needs the ground. Activity is in a classroom.
+- **Joining rules:** each rule can say how far apart classes may be (usual: neighbours only; Activity: any classes).
+- **Cover:** a teacher who already teaches that class that day is preferred. A period with nobody to cover is called self-study.
+- **Use this arrangement:** saves who covers each period (and self-study periods). Options that join classes stay preview-only until class-joining records exist.
