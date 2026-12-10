@@ -137,6 +137,7 @@ const A={
     const val=(v.s||v.t)?v:null;const patch={[e.k]:val};if(dbl){const [di,p]=e.k.split('-');patch[di+'-'+(+p+1)]=val}
     if(await saveCells(e.cid,patch))toast(afterSaveMsg(e.cid,e.k))},
   'cell-clear':async()=>{const e=S.cellEdit;closeModal();await saveCells(e.cid,{[e.k]:null})},
+  'gen-open':genOpen,'gen-use':d=>confirmBox('Put this timetable in your draft?','This replaces your current draft with the suggested times. The live timetable does not change until you publish, and you can put your old draft back straight afterwards.','Replace my draft',()=>genApply(+d.k),false),'gen-undo':genUndo,
   'pub-open':pubOpen,'pub-go':()=>pubGo(),'ver-open':verOpen,
   'pub-step':d=>{if(!S.pub)return;if(S.pub.step==='confirm')S.pub.note=fv('note');S.pub.step=d.v;S.pub.err=null;pubDraw()},
   'pub-close':()=>{S.pub=null;closeModal()},

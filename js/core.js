@@ -242,8 +242,10 @@ function engineCtx(){
     live:d.live||{},mergeRules:pick(d.mergeRules,r=>({classes:r.classes||[],max:+r.max||0})),
     rules:{maxPerDay:+(P()&&P().maxPerDay)||0,maxInRow:+(P()&&P().maxInRow)||0},defaultRoomCapacity:30,
     covers:Object.values(d.covers||{}).filter(c=>c.sub).map(c=>({date:c.date,cid:c.cid,p:+c.p,sub:c.sub})),
-    classOut:(date,cid)=>!!classOut(date,cid),closedOn:date=>!!closedOn(date)};
+    classOut:(date,cid)=>!!classOut(date,cid),closedOn:date=>!!closedOn(date),maxGradeGap:1};
 }
+/* the yearly timetable generator uses the same school facts; PT and Activity are the lessons that can be joined in a shared space */
+function genCtx(){const c=engineCtx();c.lunchAfter=lunchAfter();c.venueSubjects=Object.keys(S.d.subjects||{}).filter(k=>['sports','activity'].includes(S.d.subjects[k].kind));return c}
 /* who is away on a date, in the engine's form: 'all' or a list of periods */
 function engineAway(date,only){
   const m={},aw=awayOn(date);

@@ -48,8 +48,9 @@ function mk(ctx,date,away){
   /* room size for a joined group: the room written in the period; for flexible lessons (Revision, Activity, PT)
      the school's shared hall/ground if one is recorded; the class's own room; else the normal classroom size */
   const venue=()=>{const v=Object.values(ctx.rooms||{}).filter(r=>r.shared&&+r.capacity>0).map(r=>+r.capacity);return v.length?Math.max(...v):0};
-  const capacity=(host,p)=>{const c=cell(host,p);const r=c&&c.r&&ctx.rooms[c.r];if(r&&+r.capacity)return+r.capacity;
-    if(c&&isFlex(c.s)){const v=venue();if(v)return v}
+  const capacity=(host,p,sid)=>{const c=cell(host,p);const r=c&&c.r&&ctx.rooms[c.r];if(r&&+r.capacity)return+r.capacity;
+    const sub=c?c.s:sid;
+    if(sub&&isFlex(sub)&&(!ctx.venueSubjects||ctx.venueSubjects.includes(sub))){const v=venue();if(v)return v}
     for(const id in ctx.rooms){const rm=ctx.rooms[id];if(rm.home===host&&+rm.capacity)return+rm.capacity}return dflt};
   return{ctx,date,di,cids,tids,n,awayAt,cell,out,rule,isFlex,mayJoin,strength,teaches,capacity,away};
 }
@@ -64,7 +65,7 @@ function groupOk(E,sid,classes,host,p){
   /* only neighbouring classes sit together: never a junior with a senior */
   const gap=E.ctx.maxGradeGap==null?1:+E.ctx.maxGradeGap;
   if(gap<99){const g=classes.map(c=>gradeOf(E,c));if(Math.max(...g)-Math.min(...g)>gap)return{ok:false,why:'gap',gap}}
-  const cap=E.capacity(host,p),total=classes.reduce((a,c)=>a+E.strength(c),0);
+  const cap=E.capacity(host,p,sid),total=classes.reduce((a,c)=>a+E.strength(c),0);
   const lim=Math.min(cap,j.max||Infinity);
   if(total>lim)return{ok:false,why:'room',total,lim};
   return{ok:true,total,lim};

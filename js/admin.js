@@ -94,7 +94,8 @@ function aTimetable(){
   if(S.ui.freeDay==null||S.ui.freeDay>=days().length)S.ui.freeDay=Math.max(0,dayIdx(today()));
   const chg=changedClasses();const iss=issues('draft');const errs=iss.filter(i=>i.lvl==='err'),warns=iss.filter(i=>i.lvl==='warn');const m=S.d.meta||{};
   let o=`<div class="top"><div><h1>Timetable</h1><p class="muted small">${m.version?`Live: version ${m.version}, published ${h(niceTime(m.at))}${m.by?' by '+h(m.by):''}.`:'Nothing published yet.'} ${chg.length?`<b>${plural(chg.length,'class','classes')}</b> changed in the draft.`:''}</p></div>
-  <div class="row wrap"><button class="btn sec" data-a="imp-open">${ic('paste')}Paste from Excel</button><button class="btn sec" data-a="ver-open">${ic('history')}Versions</button><button class="btn" data-a="pub-open">${ic('send')}Check and publish${chg.length?` (${chg.length})`:''}</button></div></div>`;
+  <div class="row wrap"><button class="btn sec" data-a="gen-open">${ic('swap')}Suggest a timetable</button><button class="btn sec" data-a="imp-open">${ic('paste')}Paste from Excel</button><button class="btn sec" data-a="ver-open">${ic('history')}Versions</button><button class="btn" data-a="pub-open">${ic('send')}Check and publish${chg.length?` (${chg.length})`:''}</button></div></div>`;
+  if(S.ui.draftUndo)o+=`<div class="banner amber">${ic('info')}<div><b>Your draft was replaced by a suggested timetable.</b> The live timetable has not changed. <button class="btn sec sm" data-a="gen-undo">Put my old draft back</button></div></div>`;
   if(m.version&&!chg.length)o+=`<div class="banner green">${ic('check')}<div><b>Published.</b> What teachers and students see matches your draft.</div></div>`;
   else if(chg.length)o+=`<div class="banner amber">${ic('info')}<div><b>${plural(chg.length,'class','classes')} changed — not published yet.</b> Teachers and students ${m.version?'still see the old version':'see nothing'} until you publish. ${errs.length?`Fix ${plural(errs.length,'problem')} marked “Must fix” first.`:''}</div></div>`;
   o+=`<div class="row wrap between">${seg('view',[['class','By class'],['teacher','By teacher'],['free',"Who's free"]],S.ui.view)}${seg('src',[['draft','Draft (you edit)'],['live','Live (everyone sees)']],S.ui.src)}</div>`;
@@ -112,6 +113,41 @@ function aTimetable(){
 }
 /* small coloured marker; the symbol makes it readable without colour too */
 const dotH=(lvl,extra='')=>`<span class="dot ${lvl} ${extra}" aria-hidden="true">${LVL[lvl].sym}</span>`;
+
+/* ----- yearly timetable suggestions: three checked alternatives; nothing changes until you choose one ----- */
+function genSource(){const has=src=>Object.values(S.d[src]||{}).some(c=>Object.values(c||{}).some(x=>x&&(x.s||x.t)));return has('draft')?'draft':has('live')?'live':null}
+function genOpen(){
+  const src=genSource();
+  if(!src){modal('Suggest a yearly timetable',`<p>Put at least one timetable in first (type it in, or paste it from Excel). Slotify keeps who teaches what and only decides <b>when</b>.</p>`,`<button class="btn" data-a="close">OK</button>`);return}
+  modal('Suggest a yearly timetable',`<p>Working it out from your ${src==='draft'?'draft':'live timetable'}… this takes a few seconds.</p>`,'',{nofocus:true});
+  setTimeout(()=>{try{
+    const ctx=genCtx(),cells=S.d[src],L=Generator.requirements(ctx,cells);
+    const alts=Generator.alternatives(ctx,L,{iterations:30000,seed:11});
+    S.gen={src,alts,now:Generator.coverage(ctx,cells),lessons:L.length,ctx};genDraw()}catch(e){console.error(e);modal('Suggest a yearly timetable','<p>Could not work out a timetable. Please tell the Slotify helper.</p>','<button class="btn" data-a="close">OK</button>')}},60);
+}
+function genDraw(){
+  const g=S.gen;if(!g)return;const ids=classIds();
+  const sums=ids.slice(1).map((c,i)=>(+S.d.classes[c].strength||0)+(+S.d.classes[ids[i]].strength||0)).filter(Boolean);const minPair=sums.length?Math.min(...sums):0;
+  const shared=Object.values(S.d.rooms||{}).filter(r=>r.shared&&+r.capacity>0).map(r=>+r.capacity);const big=shared.length?Math.max(...shared):30;
+  let o=`<p>Same lessons, same teachers, same number of periods — only the <b>times</b> are suggested. Every timetable below was checked: no teacher in two places, every lesson placed once.</p>
+  <div class="banner">${ic('info')}<div><b>Today's timetable:</b> if a teacher is away, <b>${g.now.pct}%</b> of single periods could be covered by joining classes.${g.alts.every(a=>a.coverage.pct===0)?` <b>No timetable can change this yet</b>: the two neighbouring classes with the fewest students together have ${minPair}, and the largest space for PT and Activity holds ${big}. Check the room sizes under School setup.`:''}</div></div>`;
+  o+=g.alts.map((a,i)=>`<div class="plan-opt${i===0?' best':''}"><div class="row wrap between"><b>${h(a.name)}</b><span class="badge green">${ic('check')}Checked</span></div>
+    <div class="chips" style="margin-top:6px"><span class="badge">${plural(g.lessons,'lesson')} placed</span><span class="badge ${a.coverage.pct>g.now.pct?'green':'amber'}">${a.coverage.pct}% could be covered if a teacher is away</span></div>
+    <div class="row" style="margin-top:10px"><button class="btn sm" data-a="gen-use" data-k="${i}">Use this one</button></div></div>`).join('');
+  modal('Suggest a yearly timetable',o,`<button class="btn sec" data-a="close">Close</button>`,{wide:true,nofocus:true});
+}
+async function genApply(i){
+  const g=S.gen,a=g&&g.alts[i];if(!a)return;closeModal();
+  S.ui.draftUndo=clone(S.d.draft||{});let ok=true;
+  for(const cid of classIds()){const patch={};const old=cellsOf('draft',cid),nw=a.cells[cid]||{};
+    for(const k in old)if(!nw[k])patch[k]=null;for(const k in nw)patch[k]=nw[k];
+    if(Object.keys(patch).length)ok=(await saveCells(cid,patch))&&ok}
+  toast(ok?'Suggested timetable is in your draft. Look it over, then publish.':'Some classes could not be saved. Your old draft can be put back.',ok?undefined:'err');render();
+}
+async function genUndo(){const old=S.ui.draftUndo;if(!old)return;S.ui.draftUndo=null;let ok=true;
+  for(const cid of classIds()){const patch={};const cur=cellsOf('draft',cid),was=old[cid]||{};for(const k in cur)if(!was[k])patch[k]=null;for(const k in was)patch[k]=was[k];
+    if(Object.keys(patch).length)ok=(await saveCells(cid,patch))&&ok}
+  toast(ok?'Your old draft is back.':'Could not put everything back.',ok?undefined:'err');render()}
 function ttLegend(){return `<div class="legend" aria-label="What the markers mean">${['err','warn','info'].map(l=>`<span>${dotH(l,'inline')} <b>${LVL[l].name}</b> <span class="muted">— ${LVL[l].tag.toLowerCase()}</span></span>`).join('')}<span><span class="dot ok inline" aria-hidden="true">✓</span> <b>No marker</b> <span class="muted">— nothing to check</span></span><span class="muted">Tap a period with a marker to see the problem and fix it.</span></div>`}
 function issueRow(i){return `<div class="issue lvl-${i.lvl}">${dotH(i.lvl,'inline')}<div class="grow"><b>${h(issueWhere(i))}</b><div>${h(i.msg)}</div></div><button class="btn sec sm" data-a="goissue" data-c="${h(i.cid)}" data-k="${h(i.k)}">Fix this</button></div>`}
 function issueGroupRow(g){const i=g[0];return `<div class="issue lvl-${i.lvl}">${dotH(i.lvl,'inline')}<div class="grow"><b>${h(tName(i.t))} · ${h(sName(i.s))} — ${plural(g.length,'period')}</b><div>${h(i.msg)}: ${h(g.slice(0,4).map(issueWhere).join('; '))}${g.length>4?'…':''}</div></div><button class="btn sec sm" data-a="elig-review" data-g="${h(i.group)}">Review all ${g.length}</button></div>`}
