@@ -115,6 +115,16 @@ School IDs (`STU-2026-0042`, `TCH-0021`, …) are made by the database one at a 
 
 *What it needs:* the reading code (about 10 MB, downloaded once, then cached) loads from `cdn.jsdelivr.net`. No account and no API key. Handwriting is read less reliably than print, which is why you always review first.
 
+## School data check, joining rules and change history
+
+On **Setup** you will find three helpers. They only read your data and never change it on their own.
+
+- **School data check** lists what is missing or odd, in plain words: classes without students, subjects nobody teaches, periods with a teacher but no subject, rooms that are too small, and more. Things to fix are shown first. Items that are only for your information are folded away.
+- **When classes may join** is where you say which subjects can be taught to several classes together (for example Maths for classes 1 to 3, or PT for any class) and the largest group. Nothing is joined automatically. These rules are what later features will check first.
+- **Recent changes** shows who published, restored, reset a PIN, deleted or changed rules, and when.
+
+Class size always comes from the **student list**. A typed number is only used for a class that has no students yet. A room can belong to a class (its own classroom) and its size is checked against that class.
+
 ## PIN slips
 
 **People & PINs → PIN slips** (or the *Hand out PIN slips* step). Pick a class (or everyone), select people, and press **Print or download slips**. Each slip has the school name, the person, class, School ID, first PIN and sign-in steps. Choose **Download PDF**, **Print slips** or **Copy for Excel**.
@@ -160,6 +170,7 @@ js/roles.js           teacher and student screens
 js/main.js            sign-in, routing, actions, start-up
 js/importer.js        photo/PDF reading, roster parsing, import flow, PIN slip PDF
 tests/                node --test tests/importer.test.js tests/sql.test.js
+tools/harness/        local test database, API tests and browser tests (see its README)
 sw.js                 offline cache
 supabase/setup.sql    tables (schema `app`, RLS on, no grants) + slotify_* API functions
 ```

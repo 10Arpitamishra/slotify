@@ -252,11 +252,18 @@ const A={
     const p={name:pr.name,days:pr.days,periods:ps,breaks:bs,lunchAfter:pr.lunchLen?pr.lunchAfter:0,satPeriods:pr.sat&&pr.sat<pr.n?pr.sat:0,noSportsAfterLunch:!!fv('noSports'),maxPerDay:+fv('maxPerDay')||0,maxInRow:+fv('maxInRow')||0,params:pr};
     closeModal();if((await call('slotify_save_settings',{p})).ok)toast('School details saved.')},
   'ent-edit':d=>entOpen(d.e,d.k),
+  'merge-edit':d=>mergeOpen(d.k),
+  'merge-save':async()=>{const sid=fv('_sid')||fv('subj');if(!sid)return;const any=!!fv('anycls');const cls=any?[]:fvAll('cls');
+    if(!any&&!cls.length){toast('Tick "Any class" or choose at least one class.','err');return}
+    const max=+fv('max')||0;closeModal();if((await call('slotify_save_merge_rule',{p_subject:sid,p_classes:cls,p_max:max,p_note:fv('note')})).ok)toast('Rule saved.')},
+  'merge-del':()=>{const sid=fv('_sid');confirmBox('Remove this rule?','Slotify will stop suggesting that classes join for this subject.','Remove',()=>call('slotify_delete_merge_rule',{p_subject:sid}))},
+  'dc-go':d=>{const g=d.g;if(g==='people'){S.ui.tab='people'}else if(g==='timetable'){S.ui.tab='timetable';S.ui.view='class';S.ui.src='draft'}else S.ui.tab='setup';
+    window.scrollTo(0,0);render();if(g.startsWith('sec-'))setTimeout(()=>document.getElementById(g)?.scrollIntoView({behavior:'smooth',block:'start'}),60)},
   'ent-save':async()=>{const e=fv('_e');let id=fv('_id');const name=fv('name');if(!name){toast('Add a name.','err');return}
     if(!id){id=slug(name);if(!id){toast('Use letters or numbers in the name.','err');return}if(S.d[e][id]){toast('That name is already in the list.','err');return}}
     let p;if(e==='subjects')p={name,short:fv('short'),kind:fv('kind'),c:SUB(id)?.c??(Object.keys(S.d.subjects).length%10),open:!!fv('open')};
     if(e==='classes')p={name,strength:+fv('strength')||0,ct:fv('ct')};
-    if(e==='rooms')p={name,type:fv('type'),capacity:+fv('capacity')||0,shared:!!fv('shared')};
+    if(e==='rooms')p={name,type:fv('type'),capacity:+fv('capacity')||0,shared:!!fv('shared'),home:fv('home')};
     closeModal();if((await call('slotify_save_item',{p_kind:e,p_id:id,p})).ok)toast('Saved.')},
   'ent-del':()=>{const e=fv('_e'),id=fv('_id');const warn={classes:'Its draft timetable is deleted too. Everyone keeps seeing the live one until you publish again.',subjects:'Periods with this subject will show the raw name.',rooms:'Periods booked in this room keep the booking.'}[e];
     confirmBox('Delete?',warn,'Delete',()=>call('slotify_delete_item',{p_kind:e,p_id:id}))},

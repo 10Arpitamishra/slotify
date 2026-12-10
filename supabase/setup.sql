@@ -89,6 +89,33 @@ create table if not exists app.imports(id uuid primary key default gen_random_uu
   kind text not null default 'people', files jsonb not null default '[]', detected int not null default 0, imported int not null default 0,
   skipped int not null default 0, status text not null default 'done', summary jsonb not null default '{}');
 
+-- ------------------------------------------------------------ Phase 1: school rules and an audit trail (additive, keeps all data)
+-- A room can belong to one class ("Class 3 classroom"). Optional.
+alter table app.rooms add column if not exists home_class text;
+
+-- When may classes join for one period (a teacher is away and no teacher is free)?
+-- one row per subject. classes = which classes may join in it ('{}' = any class). max_group = most students together (null = the room's limit).
+create table if not exists app.merge_rules(
+  subject_id text primary key references app.subjects(id) on delete cascade,
+  classes text[] not null default '{}',
+  max_group int check (max_group is null or max_group > 0),
+  note text not null default '',
+  updated_at timestamptz not null default now(), updated_by text);
+
+-- who changed what, and when. Never edited, only added to.
+create table if not exists app.audit(
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(), by text, action text not null, target text, detail jsonb not null default '{}');
+create index if not exists audit_at_idx on app.audit(at desc);
+
+create or replace function app.log_t(p_token text, p_action text, p_target text, p_detail jsonb) returns void
+language plpgsql security definer set search_path = app as $$
+declare w text;
+begin
+  select person_id into w from app.sessions where token_hash = app.hash(p_token) and expires_at > now();
+  insert into app.audit(by, action, target, detail) values (w, left(p_action, 60), left(p_target, 80), coalesce(p_detail, '{}'));
+end $$;
+
 -- Lock every table: Row Level Security on, no policies, no grants.
 do $$ declare t text; begin
   for t in select tablename from pg_tables where schemaname = 'app' loop
@@ -175,9 +202,11 @@ begin
     values (p_id, left(trim(p->>'name'),20), coalesce((p->>'strength')::int, 0), nullif(p->>'ct',''))
     on conflict (id) do update set name = excluded.name, strength = excluded.strength, class_teacher = excluded.class_teacher;
   elsif p_kind = 'rooms' then
-    insert into app.rooms(id, name, type, capacity, shared)
-    values (p_id, left(trim(p->>'name'),40), coalesce(nullif(p->>'type',''),'class'), coalesce((p->>'capacity')::int, 0), coalesce((p->>'shared')::boolean, false))
-    on conflict (id) do update set name = excluded.name, type = excluded.type, capacity = excluded.capacity, shared = excluded.shared;
+    insert into app.rooms(id, name, type, capacity, shared, home_class)
+    values (p_id, left(trim(p->>'name'),40), coalesce(nullif(p->>'type',''),'class'), coalesce((p->>'capacity')::int, 0), coalesce((p->>'shared')::boolean, false),
+            nullif(p->>'home',''))
+    on conflict (id) do update set name = excluded.name, type = excluded.type, capacity = excluded.capacity, shared = excluded.shared,
+      home_class = case when p ? 'home' then excluded.home_class else app.rooms.home_class end;
   else
     raise exception 'bad_kind';
   end if;
@@ -292,8 +321,11 @@ begin
     'meta', jsonb_build_object('version', s.live_version, 'at', s.published_at, 'note', s.publish_note,
               'by', (select name from app.people where id = s.published_by)),
     'subjects', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'short',short,'kind',kind,'c',color,'open',open)), '{}') from app.subjects),
-    'rooms', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'type',type,'capacity',capacity,'shared',shared)), '{}') from app.rooms),
-    'classes', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'strength',strength,'ct',coalesce(class_teacher,''))), '{}') from app.classes),
+    'rooms', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'type',type,'capacity',capacity,'shared',shared,'home',coalesce(home_class,''))), '{}') from app.rooms),
+    -- the student list is the truth for class size; the typed number is only used while a class has no students yet
+    'classes', (select coalesce(jsonb_object_agg(c.id, jsonb_build_object('name',c.name,
+                  'strength', coalesce(nullif((select count(*) from app.people p where p.class_id = c.id and p.role = 'student' and p.active), 0), c.strength),
+                  'listed', c.strength, 'ct', coalesce(c.class_teacher,''))), '{}') from app.classes c),
     'teachers', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'subjects',to_jsonb(subjects),'maxPerDay',max_per_day)), '{}')
                    from app.people where role = 'teacher' and active),
     'notices', (select coalesce(jsonb_agg(jsonb_build_object('id',n.id,'title',n.title,'body',n.body,'pin',n.pinned,'audience',n.audience,
@@ -348,7 +380,10 @@ begin
                    from (select * from app.imports order by at desc limit 50) i left join app.people p on p.id = i.by),
       'versions', (select coalesce(jsonb_agg(jsonb_build_object('version',v.version,'at',v.at,'note',v.note,'saved',v.snapshot is not null,
                      'by',coalesce(p.name, v.by)) order by v.version desc), '[]')
-                     from (select * from app.versions order by version desc limit 30) v left join app.people p on p.id = v.by));
+                     from (select * from app.versions order by version desc limit 30) v left join app.people p on p.id = v.by),
+      'mergeRules', (select coalesce(jsonb_object_agg(subject_id, jsonb_build_object('classes', to_jsonb(classes), 'max', max_group, 'note', note)), '{}') from app.merge_rules),
+      'audit', (select coalesce(jsonb_agg(jsonb_build_object('id',a.id,'at',a.at,'by',coalesce(p.name,a.by,'—'),'action',a.action,'target',coalesce(a.target,''),'detail',a.detail) order by a.id desc), '[]')
+                  from (select * from app.audit order by id desc limit 60) a left join app.people p on p.id = a.by));
   end if;
   return res;
 end $$;
@@ -370,6 +405,7 @@ begin
                                'maxInRow', coalesce((p->>'maxInRow')::int, 0)),
     params = coalesce(p->'params', '{}')
   where id = 1;
+  perform app.log_t(p_token, 'settings_saved', null, '{}');
   perform app.bump();
 end $$;
 
@@ -378,6 +414,7 @@ language plpgsql security definer set search_path = app, extensions as $$
 begin
   perform app.admin(p_token);
   perform app.upsert_item(p_kind, p_id, p);
+  perform app.log_t(p_token, 'save_' || p_kind, p_id, '{}');
   perform app.bump();
 end $$;
 
@@ -391,6 +428,7 @@ begin
     delete from app.slots_draft where class_id = p_id;
   elsif p_kind = 'rooms' then delete from app.rooms where id = p_id;
   else raise exception 'bad_kind'; end if;
+  perform app.log_t(p_token, 'delete_' || p_kind, p_id, '{}');
   perform app.bump();
 end $$;
 
@@ -427,6 +465,7 @@ begin
    where id = upper(p_id);
   if not found then raise exception 'not_found'; end if;
   delete from app.sessions where person_id = upper(p_id);
+  perform app.log_t(p_token, 'pin_reset', upper(p_id), '{}');
   perform app.bump();
   return v_pin;
 end $$;
@@ -438,6 +477,7 @@ begin
   me := app.admin(p_token);
   if upper(p_id) = me.id then raise exception 'cant_delete_self'; end if;
   delete from app.people where id = upper(p_id);
+  perform app.log_t(p_token, 'person_delete', upper(p_id), '{}');
   perform app.bump();
 end $$;
 
@@ -517,6 +557,7 @@ begin
   insert into app.versions(version, at, by, note, snapshot) values (v, now(), me.id, left(coalesce(p_note,''),140), app.grid(false));
   update app.versions set snapshot = null where version <= v - 40;
   update app.settings set live_version = v, published_at = now(), published_by = me.id, publish_note = left(coalesce(p_note,''),140) where id = 1;
+  perform app.log_t(p_token, 'publish', 'v' || v, jsonb_build_object('note', left(coalesce(p_note,''),140)));
   perform app.bump();
   return v;
 end $$;
@@ -537,6 +578,7 @@ begin
       end loop;
     end if;
   end loop;
+  perform app.log_t(p_token, 'restore_draft', 'v' || p_version, '{}');
   perform app.bump();
 end $$;
 
@@ -551,6 +593,7 @@ begin
     values (d::date, p_teacher, coalesce(nullif(p_part,''),'full'), left(coalesce(nullif(p_why,''),'Leave'),40), me.id)
     on conflict (date, teacher_id) do update set part = excluded.part, why = excluded.why;
   end loop;
+  perform app.log_t(p_token, 'absence_set', p_teacher, jsonb_build_object('dates', p_dates, 'part', p_part, 'why', p_why));
   perform app.bump();
 end $$;
 
@@ -564,6 +607,7 @@ begin
     delete from app.covers where date = a.date and absent_id = a.teacher_id;
     delete from app.absences where id = p_id;
   end if;
+  perform app.log_t(p_token, 'absence_delete', a.teacher_id, jsonb_build_object('date', a.date));
   perform app.bump();
 end $$;
 
@@ -584,6 +628,7 @@ begin
         self_study = excluded.self_study, subject_id = excluded.subject_id, room_id = excluded.room_id, created_by = excluded.created_by;
     end if;
   end loop;
+  perform app.log_t(p_token, 'cover_set', null, jsonb_build_object('rows', jsonb_array_length(p_rows)));
   perform app.bump();
 end $$;
 
@@ -682,6 +727,33 @@ begin
                          else array_remove(subjects, p_subject) end
    where id = upper(p_teacher) and role = 'teacher';
   if not found then raise exception 'not_found'; end if;
+  perform app.log_t(p_token, 'allow_subject', upper(p_teacher), jsonb_build_object('subject', p_subject, 'allow', p_allow));
+  perform app.bump();
+end $$;
+
+-- ------------------------------------------------------------ Phase 1: when may classes join
+-- p_classes: ["1","2","3"] or [] for any class. p_max: most students together, 0 or empty = the room's limit.
+create or replace function public.slotify_save_merge_rule(p_token text, p_subject text, p_classes jsonb, p_max int, p_note text) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare cl text[] := app.txt_array(p_classes);
+begin
+  perform app.admin(p_token);
+  if not exists (select 1 from app.subjects where id = p_subject) then raise exception 'not_found'; end if;
+  if exists (select 1 from unnest(cl) x where not exists (select 1 from app.classes where id = x)) then raise exception 'not_found'; end if;
+  insert into app.merge_rules(subject_id, classes, max_group, note, updated_by)
+  values (p_subject, cl, nullif(p_max, 0), left(coalesce(p_note,''), 200), (select person_id from app.sessions where token_hash = app.hash(p_token)))
+  on conflict (subject_id) do update set classes = excluded.classes, max_group = excluded.max_group, note = excluded.note,
+    updated_at = now(), updated_by = excluded.updated_by;
+  perform app.log_t(p_token, 'merge_rule_save', p_subject, jsonb_build_object('classes', cl, 'max', nullif(p_max, 0)));
+  perform app.bump();
+end $$;
+
+create or replace function public.slotify_delete_merge_rule(p_token text, p_subject text) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+begin
+  perform app.admin(p_token);
+  delete from app.merge_rules where subject_id = p_subject;
+  perform app.log_t(p_token, 'merge_rule_delete', p_subject, '{}');
   perform app.bump();
 end $$;
 

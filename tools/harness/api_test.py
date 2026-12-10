@@ -1,0 +1,152 @@
+import os
+import json, subprocess, threading, urllib.request
+API = 'http://localhost:8000/rest/v1/rpc/'
+seed = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'seed.json')))
+def rpc(fn, **args):
+    req = urllib.request.Request(API + fn, data=json.dumps(args).encode(), headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req) as r: return 200, json.loads(r.read() or b'null')
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b'null')
+def sql(q): return subprocess.run(['su','postgres','-c',f'psql -At -d slotify_test -c "{q}"'],capture_output=True,text=True).stdout.strip()
+ok = lambda c, m: print(('PASS ' if c else 'FAIL ') + m)
+tok = rpc('slotify_login', p_id='ADM-0001', p_pin='admin123')[1]['token']
+tid = seed['tid']
+
+# --- C: publishing ---
+ok(sql('select live_version from app.settings') == '0', 'nothing live before publishing')
+# a clash in the draft must block publishing, and leave live untouched
+rpc('slotify_save_cells', p_token=tok, p_class='3', p_cells={'0-1': {'s': 'maths', 't': tid['UMA'], 'r': ''}})
+st, body = rpc('slotify_publish', p_token=tok, p_note='should fail')
+ok(st == 400 and body['message'] == 'clashes' and 'UMA is in 2 and 3 at the same time (Mon P1)' in (body['details'] or ''), f'clash blocks publishing with a readable reason: {body.get("details")!r}')
+ok(sql('select live_version from app.settings') == '0' and sql('select count(*) from app.slots_live') == '0', 'failed publish changed nothing')
+rpc('slotify_save_cells', p_token=tok, p_class='3', p_cells={'0-1': {'s': 'maths', 't': tid['Meena'], 'r': ''}})
+# a subject with no teacher also blocks
+rpc('slotify_save_cells', p_token=tok, p_class='4', p_cells={'5-4': {'s': 'pt', 't': '', 'r': ''}})
+st, body = rpc('slotify_publish', p_token=tok, p_note='x'); ok(st == 400 and 'PT has no teacher' in body['details'], 'period with a subject but no teacher blocks publishing')
+rpc('slotify_save_cells', p_token=tok, p_class='4', p_cells={'5-4': {'s': 'pt', 't': tid['Anil'], 'r': ''}})
+# warnings ("doesn't usually teach") never block
+st, v = rpc('slotify_publish', p_token=tok, p_note='First timetable')
+ok(st == 200 and v == 1, f'publish all 8 classes succeeds with warnings present (version {v})')
+ok(sql('select count(*) from app.slots_live') == sql('select count(*) from app.slots_draft'), 'every draft cell is live')
+ok(sql('select count(distinct class_id) from app.slots_live') == '8', 'all eight classes published')
+st, d = rpc('slotify_data', p_token=tok); ok(d['meta']['version'] == 1 and d['meta']['note'] == 'First timetable', 'published status comes back on reload')
+st, v2 = rpc('slotify_publish', p_token=tok, p_note='again'); ok(v2 == 2, 'publishing again works (safe retry)')
+# students and teachers see the live version only
+s = rpc('slotify_login', p_id='STU-2026-0006', p_pin=seed['pins']['STU-2026-0006'])[1]
+st, sd = rpc('slotify_data', p_token=s['token']); ok(list(sd['live'].keys()) == ['2'] and 'draft' not in sd and 'people' not in sd, 'student sees only their own class, live, no draft, no people/PINs')
+st, e = rpc('slotify_publish', p_token=s['token'], p_note='x'); ok(st == 400 and e['message'] == 'not_allowed', 'student cannot publish')
+st, e = rpc('slotify_issue_slips', p_token=s['token'], p_ids=['STU-2026-0007'], p_replace=False); ok(e['message'] == 'not_allowed', 'student cannot make PIN slips')
+st, e = rpc('slotify_import_people', p_token=s['token'], p_rows=[], p_meta={}); ok(e['message'] == 'not_allowed', 'student cannot import people')
+# restore a version (was the other WHERE-less delete)
+st, _ = rpc('slotify_restore', p_token=tok, p_version=1); ok(st == 200, 'restore a version into the draft works')
+
+# --- B: teacher eligibility ---
+before = sql("select subjects from app.people where id='TCH-0001'")
+rpc('slotify_allow_subject', p_token=tok, p_teacher='TCH-0001', p_subject='revision', p_allow=True)
+rpc('slotify_allow_subject', p_token=tok, p_teacher='TCH-0001', p_subject='revision', p_allow=True)
+ok(sql("select subjects from app.people where id='TCH-0001'") == '{maths,revision}', f'allow adds Revision once and keeps Maths (was {before})')
+rpc('slotify_save_item', p_token=tok, p_kind='subjects', p_id='activity', p={'name': 'Activity', 'short': '', 'kind': 'activity', 'c': 6, 'open': True})
+rpc('slotify_save_item', p_token=tok, p_kind='subjects', p_id='activity', p={'name': 'Activity', 'short': 'Act', 'kind': 'activity', 'c': 6})
+ok(sql("select open from app.subjects where id='activity'") == 't', 'any-teacher flag set, and kept when edited without it')
+
+# --- D/E: import, IDs, duplicates ---
+dupname = sql("select name from app.people where id='STU-2026-0005'")
+rows = [{'ref': 0, 'role': 'student', 'name': dupname.upper(), 'class_id': '1', 'roll': '7'},
+        {'ref': 1, 'role': 'student', 'name': 'Zoya Khan', 'class_id': '5', 'roll': ''},
+        {'ref': 2, 'role': 'student', 'name': 'No Class Kid', 'class_id': ''},
+        {'ref': 3, 'role': 'teacher', 'name': 'Mrs. Lata Iyer', 'subjects': ['maths', 'nonsense']},
+        {'ref': 4, 'role': 'student', 'name': 'Existing Id', 'class_id': '1', 'id': 'STU-2026-0003'}]
+existing = sql("select name from app.people where id='STU-2026-0003'")
+st, r = rpc('slotify_import_people', p_token=tok, p_rows=rows, p_meta={'files': [{'name': 'class1.jpg', 'hash': 'abc'}], 'detected': 5})
+by = {x['ref']: x for x in r['results']}
+ok(by[1]['status'] == 'created' and by[1]['id'] == 'STU-2026-0042', f"new student gets next year-style ID: {by[1].get('id')}")
+ok(by[3]['status'] == 'created' and by[3]['id'] == 'TCH-0021', f"new teacher keeps the school's TCH-0001 style: {by[3].get('id')}")
+ok(sql(f"select subjects from app.people where id='{by[3]['id']}'") == '{maths}', 'unknown subject names are dropped, known ones kept')
+ok(by[2]['status'] == 'needs_class', 'student without a class is not imported')
+ok(by[4]['status'] == 'exists' and sql("select name from app.people where id='STU-2026-0003'") == existing, 'existing School ID: skipped, record unchanged')
+ok(by[0]['status'] == 'possible_duplicate' and by[0]['id'] == 'STU-2026-0005', f'name already in Slotify (any capitals) -> possible duplicate, not created: {by[0]}')
+ok(sql("select imported||'/'||skipped from app.imports order by at desc limit 1") == '2/3', 'import history row records counts')
+# same name again -> possible duplicate, never silently created
+st, r2 = rpc('slotify_import_people', p_token=tok, p_rows=[{'ref': 0, 'role': 'student', 'name': 'zoya  KHAN', 'class_id': '5'}], p_meta={})
+ok(r2['results'][0]['status'] == 'possible_duplicate' and r2['results'][0]['id'] == 'STU-2026-0042', 'same name again is flagged as possible duplicate')
+st, r3 = rpc('slotify_import_people', p_token=tok, p_rows=[{'ref': 0, 'role': 'student', 'name': 'Zoya Khan', 'class_id': '5', 'allow_duplicate': True}], p_meta={'history': 'no'})
+ok(r3['results'][0]['status'] == 'created' and r3['results'][0]['id'] == 'STU-2026-0043', 'office can confirm a second person with the same name')
+# simultaneous imports never produce the same ID
+res = []
+def imp(k):
+    st, r = rpc('slotify_import_people', p_token=tok, p_rows=[{'ref': i, 'role': 'student', 'name': f'Batch{k} Kid{chr(65+i)}', 'class_id': '6'} for i in range(15)], p_meta={'history': 'no'})
+    res.append((st, r))
+th = [threading.Thread(target=imp, args=(k,)) for k in range(4)]
+[t.start() for t in th]; [t.join() for t in th]
+ids = [x['id'] for st, r in res for x in r['results']]
+ok(all(st == 200 for st, _ in res) and len(ids) == 60 and len(set(ids)) == 60, f'4 imports at once: 60 people, 60 different IDs ({min(ids)}…{max(ids)})')
+ok(sql("select count(*) from (select id from app.people group by id having count(*)>1) x") == '0', 'no duplicate IDs in the database')
+# a failing row rolls back the whole call: nobody half-saved
+n0 = sql("select count(*) from app.people")
+st, e = rpc('slotify_import_people', p_token=tok, p_rows=[{'ref': 0, 'role': 'student', 'name': 'Rollback Test', 'class_id': '1'}], p_meta={'import_id': '00000000-0000-0000-0000-000000000000'})
+ok(st == 400 and sql("select count(*) from app.people") == n0, 'failed import call saves nothing')
+
+# --- F: PIN slips ---
+st, r = rpc('slotify_issue_slips', p_token=tok, p_ids=['STU-2026-0001', 'STU-2026-0003', 'STU-2026-0004'], p_replace=False)
+made = {x['id']: x['pin'] for x in r['slips']}; sk = {x['id']: x['why'] for x in r['skipped']}
+ok(sk.get('STU-2026-0001') == 'own_pin' and set(made) == {'STU-2026-0003', 'STU-2026-0004'}, 'student with own PIN skipped; others get slips')
+ok(rpc('slotify_login', p_id='STU-2026-0003', p_pin=seed['pins']['STU-2026-0003'])[1].get('error') == 'bad_login' and 'token' in rpc('slotify_login', p_id='STU-2026-0003', p_pin=made['STU-2026-0003'])[1], 'new slip PIN works, old unused first PIN does not')
+ok('token' in rpc('slotify_login', p_id='STU-2026-0001', p_pin='9876')[1], 'own chosen PIN untouched')
+ok(sql("select count(*) from app.people where id='STU-2026-0003' and slip_printed_at is null") == '1', 'making a slip is not the same as printing')
+rpc('slotify_mark_printed', p_token=tok, p_ids=['STU-2026-0003'])
+ok(sql("select count(*) from app.people where id='STU-2026-0003' and slip_printed_at is not null and handed_out_at is null") == '1', 'printing does not mark handed out')
+st, n = rpc('slotify_mark_handed', p_token=tok, p_ids=['STU-2026-0003', 'STU-2026-0004'], p_on=True)
+ok(n == 2 and sql("select handed_out_by from app.people where id='STU-2026-0004'") == 'ADM-0001', 'bulk hand-out records date and who')
+st, r = rpc('slotify_issue_slips', p_token=tok, p_ids=['STU-2026-0004'], p_replace=False)
+ok(r['skipped'][0]['why'] == 'handed_out', 'a handed-out slip is not replaced by accident')
+rpc('slotify_mark_handed', p_token=tok, p_ids=['STU-2026-0004'], p_on=False)
+ok(sql("select handed_out_at is null from app.people where id='STU-2026-0004'") == 't', 'undo hand-out works')
+st, d = rpc('slotify_data', p_token=tok); p = d['people']['STU-2026-0003']
+ok(p['printed'] and p['handed'] and p['handed_by'] == 'Arpita (Office)', 'slip status comes back on reload')
+
+# --- Phase 1: class size, merge rules, audit trail ---
+st, d = rpc('slotify_data', p_token=tok)
+cnt = int(sql("select count(*) from app.people where role='student' and class_id='1' and active"))
+ok(d['classes']['1']['strength'] == cnt, f"class size comes from the student list ({cnt}), not the typed number")
+rpc('slotify_save_item', p_token=tok, p_kind='classes', p_id='1', p={'name': '1', 'strength': 99, 'ct': ''})
+st, d = rpc('slotify_data', p_token=tok)
+ok(d['classes']['1']['strength'] == cnt and d['classes']['1']['listed'] == 99, 'a wrong typed number cannot override the student list')
+rpc('slotify_save_item', p_token=tok, p_kind='classes', p_id='1', p={'name': '1', 'strength': cnt, 'ct': ''})
+sql("insert into app.classes(id,name,strength) values ('zz','ZZ',12) on conflict do nothing")
+st, d = rpc('slotify_data', p_token=tok)
+ok(d['classes']['zz']['strength'] == 12, 'a class with no students yet falls back to the typed number')
+sql("delete from app.classes where id='zz'")
+st, _ = rpc('slotify_save_merge_rule', p_token=tok, p_subject='maths', p_classes=['1', '2', '3'], p_max=0, p_note='Classes 1 to 3 may join for Maths')
+ok(st == 204 or st == 200, 'admin can save a merge rule')
+st, _ = rpc('slotify_save_merge_rule', p_token=tok, p_subject='pt', p_classes=[], p_max=60, p_note='')
+st, d = rpc('slotify_data', p_token=tok)
+ok(d['mergeRules']['maths'] == {'classes': ['1', '2', '3'], 'max': None, 'note': 'Classes 1 to 3 may join for Maths'}, 'maths rule: classes 1-3, room limit applies')
+ok(d['mergeRules']['pt']['classes'] == [] and d['mergeRules']['pt']['max'] == 60, 'PT rule: any class, at most 60')
+st, e = rpc('slotify_save_merge_rule', p_token=tok, p_subject='maths', p_classes=['nope'], p_max=0, p_note='')
+ok(st == 400 and e['message'] == 'not_found', 'a rule naming an unknown class is refused')
+st, e = rpc('slotify_save_merge_rule', p_token=tok, p_subject='nope', p_classes=[], p_max=0, p_note='')
+ok(st == 400 and e['message'] == 'not_found', 'a rule for an unknown subject is refused')
+rpc('slotify_save_item', p_token=tok, p_kind='rooms', p_id='class-3', p={'name': 'Class 3 room', 'type': 'class', 'capacity': 30, 'shared': False, 'home': '3'})
+st, d = rpc('slotify_data', p_token=tok)
+ok(d['rooms']['class-3']['home'] == '3' and d['rooms']['class-3']['capacity'] == 30, 'a classroom can belong to a class')
+rpc('slotify_save_item', p_token=tok, p_kind='rooms', p_id='class-3', p={'name': 'Class 3 room', 'type': 'class', 'capacity': 32, 'shared': False})
+st, d = rpc('slotify_data', p_token=tok)
+ok(d['rooms']['class-3']['home'] == '3', 'saving a room without the home field keeps its home class')
+# who may do what
+
+st, srow = rpc('slotify_reset_pin', p_token=tok, p_id='STU-2026-0005'); spin = srow
+stud = rpc('slotify_login', p_id='STU-2026-0005', p_pin=spin)[1]['token']
+st, e = rpc('slotify_save_merge_rule', p_token=stud, p_subject='maths', p_classes=[], p_max=0, p_note=''); ok(st == 400 and e['message'] == 'not_allowed', 'a student cannot save a merge rule')
+st, sd = rpc('slotify_data', p_token=stud); ok('mergeRules' not in sd and 'audit' not in sd, 'students never receive merge rules or the audit trail')
+st, e = rpc('slotify_delete_merge_rule', p_token=stud, p_subject='maths'); ok(st == 400, 'a student cannot delete a merge rule')
+rpc('slotify_delete_merge_rule', p_token=tok, p_subject='pt')
+ok(sql("select count(*) from app.merge_rules where subject_id='pt'") == '0', 'admin can delete a merge rule')
+rpc('slotify_delete_item', p_token=tok, p_kind='subjects', p_id='maths')
+ok(sql("select count(*) from app.merge_rules where subject_id='maths'") == '0', 'deleting a subject removes its merge rule')
+st, d = rpc('slotify_data', p_token=tok)
+acts = [a['action'] for a in d['audit']]
+ok('publish' in acts and 'merge_rule_save' in acts and 'pin_reset' in acts and 'delete_subjects' in acts, f'audit trail records publish, rules, PIN reset, delete: {sorted(set(acts))}')
+ok(all(a['by'] == 'Arpita (Office)' for a in d['audit'] if a['action'] == 'publish'), 'audit shows the admin by name')
+ok(sql("select count(*) from app.audit where action='publish' and target='v1'") == '1', 'publish logged once with its version')
+st, e = rpc('slotify_data', p_token=stud); ok(st == 200, 'student payload still loads')
+print('done')

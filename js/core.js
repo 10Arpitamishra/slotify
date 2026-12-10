@@ -49,7 +49,7 @@ refresh:'<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L23 1
 const ic=(n,c='')=>`<svg class="ic ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]||''}</svg>`;
 
 /* ---------- state ---------- */
-const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],notes:{},people:{},imports:[]});
+const emptyData=()=>({profile:null,schoolName:'',meta:{},teachers:{},classes:{},rooms:{},subjects:{},draft:{},live:{},versions:[],calendar:{},absences:{},covers:{},requests:[],notices:[],notes:{},people:{},imports:[],mergeRules:{},audit:[]});
 const S={
   token:null,me:null,stamp:0,loaded:false,offline:false,savedAt:null,lastPin:null,
   d:emptyData(),
@@ -189,6 +189,46 @@ function coverNeeds(date){const di=dayIdx(date);const res={list:[],need:0,done:0
   const away=awayOn(date);res.away=away;
   for(const tid in away){const info=away[tid];for(const x of teacherDay('live',tid,di)){if(!awayAt(info,x.p))continue;const id=`${date}_${x.cid}_${x.p}`;res.list.push({tid,info,...x,out:classOut(date,x.cid),id,cover:S.d.covers[id]})}}
   const need=res.list.filter(x=>!x.out);res.need=need.length;res.done=need.filter(x=>x.cover).length;return res}
+
+/* ---------- school data check: is the school's own setup complete and consistent? ---------- */
+/* Returns [{lvl,title,msg,why,fix,go}] — go is the id of the Setup card to open. Pure reading, nothing is changed. */
+function dataChecks(){
+  const out=[];const add=(lvl,title,msg,why,fix,go)=>out.push({lvl,title,msg,why,fix,go});
+  const cls=classIds(),ts=teacherIds(),subs=subjectIds(),rooms=roomIds();
+  if(!P())return[{lvl:'err',title:'School times',msg:'The school days and periods are not set yet.',why:'Slotify needs them for every other check.',fix:'Press "Set up" under School and bell times.',go:'top'}];
+  if(!cls.length)add('err','Classes','There are no classes yet.','Every timetable is made per class.','Add your classes.','sec-classes');
+  if(!ts.length)add('err','Teachers','There are no teachers yet.','A timetable needs teachers.','Add teachers under People & PINs.','people');
+  const noStu=cls.filter(c=>!(+S.d.classes[c].strength)),diff=cls.filter(c=>{const x=S.d.classes[c];return +x.strength&&+x.listed&&+x.listed!==+x.strength}),noCt=cls.filter(c=>!S.d.classes[c].ct);
+  if(noStu.length)add('warn',plural(noStu.length,'class','classes')+' with no students',noStu.map(cName).map(n=>'Class '+n).join(', ')+' ha'+(noStu.length===1?'s':'ve')+' no students yet.','Slotify cannot check room sizes or joined classes without a student count.','Add the students under People & PINs.','people');
+  if(diff.length)add('info','Typed class sizes differ from the student list',diff.map(c=>`Class ${cName(c)}: typed ${S.d.classes[c].listed}, list ${S.d.classes[c].strength}`).join(' · ')+'. Slotify uses the student list.','The student list is the most up to date.','Nothing to do. You can also correct the typed numbers.','sec-classes');
+  if(noCt.length)add('info','No class teacher chosen',noCt.map(c=>'Class '+cName(c)).join(', ')+'.','Class teachers are used first when someone is needed for a class.','Choose one for each class under Classes.','sec-classes');
+  for(const t of ts)if(!(T(t).subjects||[]).length)add('warn',tName(t),'No subjects listed for this teacher.','Without subjects Slotify cannot check this teacher or suggest cover.','Tick their subjects under People & PINs.','people');
+  const used={};for(const src of['live','draft'])for(const cid of classIds()){const cells=cellsOf(src,cid);for(const k in cells){const c=cells[k];if(c.s)used[c.s]=(used[c.s]||0)+1}}
+  for(const sid of subs){const x=SUB(sid);if(x.open)continue;
+    const who=ts.filter(t=>(T(t).subjects||[]).includes(sid));
+    if(!who.length&&used[sid])add('warn',x.name,`Used in ${plural(used[sid],'period')}, but no teacher has it in their list.`,'Slotify cannot check or cover it.','Tick it for the right teacher, or mark it "Any teacher".','sec-subjects');
+    else if(who.length===1&&used[sid])add('info',x.name,`Only ${tName(who[0])} teaches ${x.name} (${plural(used[sid],'period')} a week).`,`If ${tName(who[0])} is away, no one else is listed to teach it. Cover can only be supervised work.`,'Nothing to fix. Add a second teacher to the subject if one can teach it.','sec-subjects');}
+  const blank=[];for(const cid of classIds()){const cells=cellsOf('draft',cid);for(const k in cells){const c=cells[k];if(c.t&&!c.s)blank.push({cid,k,t:c.t})}}
+  if(blank.length){const by={};blank.forEach(b=>by[b.t]=(by[b.t]||0)+1);
+    add('warn','Periods with no subject',`${plural(blank.length,'period')} in the draft ${blank.length===1?'has':'have'} a teacher but no subject (${Object.entries(by).map(([t,n])=>tName(t)+' '+n).join(', ')}).`,'Without a subject Slotify cannot tell what the period is, or whether the teacher can be replaced.','Open the Timetable and choose the subject for each of these periods.','timetable')}
+  // can anyone ever be free?
+  if(P()&&S.d.meta?.version&&ts.length){const bm=busyMap('live');let slots=0,full=0;
+    for(let di=0;di<days().length;di++)for(let p=1;p<=nPeriods(di);p++){slots++;const e=bm[di+'-'+p];const busy=e?Object.keys(e.t).filter(t=>T(t)).length:0;if(busy>=ts.length)full++}
+    if(slots&&full===slots)add('info','Nobody is ever free',`All ${ts.length} teachers are teaching in every one of the ${slots} periods of the week.`,'When a teacher is away there is no free teacher to take the class. Cover has to be done by joining classes or by using Revision, Activity or PT periods.','Set when classes may join (below). Revision, Activity and PT can be joined to free a teacher.','sec-merge');
+    else if(full)add('info','Few free teachers',`In ${full} of ${slots} periods every teacher is already teaching.`,'No teacher can cover in those periods.','Nothing to fix.','sec-merge')}
+  if(!rooms.some(r=>S.d.rooms[r].type==='class'))add('warn','Classrooms','No classrooms are recorded.','Slotify cannot check whether joined classes fit in a room.','Add a classroom and how many students it holds, under Rooms.','sec-rooms');
+  for(const r of rooms){const x=S.d.rooms[r];if(x.type==='class'&&!(+x.capacity))add('warn',x.name,'This classroom has no size.','Slotify cannot check if students fit.','Enter how many students it holds.','sec-rooms');
+    if(x.home&&S.d.classes[x.home]&&+x.capacity&&+S.d.classes[x.home].strength>+x.capacity)add('warn',x.name,`${S.d.classes[x.home].name} has ${S.d.classes[x.home].strength} students but the room holds ${x.capacity}.`,'The class does not fit in its own room.','Correct the room size or the class.','sec-rooms')}
+  const rules=S.d.mergeRules||{};
+  if(!Object.keys(rules).length)add('info','Joining classes','No rules yet about which classes may join.','Until you say so, Slotify will not suggest joining classes.','Add a rule per subject under "When classes may join".','sec-merge');
+  for(const sid in rules){if(!SUB(sid))continue;const bad=(rules[sid].classes||[]).filter(c=>!S.d.classes[c]);if(bad.length)add('warn',sName(sid),'A joining rule names a class that no longer exists.','The rule cannot be used for that class.','Edit the rule.','sec-merge')}
+  const order={err:0,warn:1,info:2};return out.sort((a,b)=>order[a.lvl]-order[b.lvl]);
+}
+const mergeRuleOf=sid=>(S.d.mergeRules||{})[sid]||null;
+/* may these classes join for this subject? {ok, why} — used by the absence engine in a later phase */
+function mayJoin(sid,cids){const r=mergeRuleOf(sid);if(!r)return{ok:false,why:`No rule lets classes join for ${sName(sid)}.`};
+  if((r.classes||[]).length){const bad=cids.filter(c=>!r.classes.includes(c));if(bad.length)return{ok:false,why:`${sName(sid)} may only be joined for ${r.classes.map(cName).join(', ')}.`}}
+  return{ok:true,why:''}}
 
 /* ---------- ui primitives ---------- */
 function toast(msg,kind){const box=document.getElementById('toasts');const el=document.createElement('div');el.className='toast'+(kind==='err'?' err':'');el.textContent=msg;box.appendChild(el);while(box.children.length>3)box.firstChild.remove();setTimeout(()=>el.remove(),kind==='err'?6000:3500)}
