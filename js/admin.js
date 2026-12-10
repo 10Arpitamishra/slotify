@@ -281,7 +281,8 @@ function aCover(){
   const cn=coverNeeds(date);const ev=eventsOn(date).filter(e=>e.kind!=='duty');
   if(ev.length)o+=`<div class="banner">${ic('cal')}<div>${ev.map(e=>`<b>${h(e.title)}</b>${(e.classes||[]).length?' — '+h(e.classes.map(cName).join(', '))+' out':''}`).join('<br>')}</div></div>`;
   const ids=Object.keys(cn.away);
-  if(!ids.length)return o+`<div class="card"><div class="empty">${ic('check')}<p><b>Everyone is in.</b> Nothing to cover on ${h(niceDate(date))}.</p></div></div>`;
+  if(!ids.length)return o+`<div class="card"><div class="empty">${ic('check')}<p><b>Everyone is in.</b> Nothing to cover on ${h(niceDate(date))}.</p></div></div>`+whatIfCard(date);
+  o+=planCard(date,engineAway(date),`Whole-school plan for ${niceDate(date)}`);
   o+=`<div class="row wrap between"><p><b>${cn.done} of ${cn.need}</b> periods covered.</p>${cn.need>cn.done?`<button class="btn sec" data-a="cover-auto">Fill the rest with the fairest choice</button>`:''}</div>`;
   for(const tid of ids){const info=cn.away[tid];const rows=cn.list.filter(x=>x.tid===tid);
     o+=`<section class="away"><header><div><b>${h(tName(tid))}</b> <span class="muted small">${h(info.why)} · ${PARTS[info.part]}</span> ${info.pending?'<span class="badge amber">Not approved yet</span>':''}</div><div class="row">${info.pending?`<button class="btn sm" data-a="req-approve" data-r="${h(info.rid)}">Approve</button>`:''}${info.id?`<button class="btn ghost sm" data-a="away-del" data-k="${h(info.id)}">Remove</button>`:''}</div></header>`;
@@ -294,6 +295,41 @@ function aCover(){
         o+=`<select data-ch="cover" data-id="${h(x.id)}" aria-label="Cover for ${h(cName(x.cid))} period ${x.p}">${opt('',cur?'— Remove cover —':'— Choose who covers —',!cur)}${opt('self','Self-study (no teacher)',cur&&cur.self)}${cur&&cur.sub&&!cand.find(c=>c.tid===cur.sub)?opt(cur.sub,tName(cur.sub),true):''}${cand.map((c,i)=>opt(c.tid,`${i<3?'★ ':''}${tName(c.tid)} — ${c.why.join(', ')}`,cur&&cur.sub===c.tid)).join('')}</select>${!cur&&!cand.length?'<div class="muted xs">Nobody is free this period.</div>':''}`}
       o+=`</div></div>`}
     o+=`</section>`}
+  return o+whatIfCard(date);
+}
+
+/* ----- absence planner: whole-school effect and up to 3 ready arrangements (preview only, nothing is saved) ----- */
+const planChips=st=>[st.delivered?`<span class="badge green">${plural(st.delivered,'lesson')} taught</span>`:'',
+  st.supervised?`<span class="badge amber">${plural(st.supervised,'lesson')} supervised, not counted as taught</span>`:'',
+  st.replaced?`<span class="badge amber">${plural(st.replaced,'lesson')} to make up</span>`:'',
+  st.released?`<span class="badge">${plural(st.released,'other class','other classes')} joined to free a teacher</span>`:'',
+  st.unresolved?`<span class="badge red">${plural(st.unresolved,'period')} with no valid cover</span>`:''].join(' ');
+function planOptions(r){
+  if(!r.options.length)return '';
+  return r.options.map((o,i)=>`<div class="plan-opt${i===0&&r.complete?' best':''}"><div class="row wrap between"><b>${h(o.label)}</b>${r.checked[i]&&r.checked[i].length?`<span class="badge red">Rule check failed</span>`:`<span class="badge green" title="An independent check re-tested this arrangement against every rule">${ic('check')}Rules checked</span>`}</div>
+    <div class="chips" style="margin-top:6px">${planChips(o.stats)}</div>
+    <ul>${o.lines.map(l=>`<li>${h(l)}</li>`).join('')}</ul>${o.notes.length?`<p class="muted small" style="margin:8px 0 0">${o.notes.map(h).join('<br>')}</p>`:''}</div>`).join('');
+}
+function planCard(date,away,title){
+  let r;try{r=absencePlan(date,away)}catch(e){console.error(e);return `<div class="card"><p class="muted">Could not work out an arrangement for this day. Please tell the Slotify helper.</p></div>`}
+  const su=r.summary;if(!su)return '';
+  if(!r.impact.length)return `<div class="card"><h3>${h(title)}</h3><p class="muted">No lessons are affected.</p></div>`;
+  let o=`<section class="card plan"><h3>${h(title)}</h3>
+    <p><b>${plural(su.lessons,'lesson')}</b> in ${plural(su.classes,'class','classes')} need a teacher${su.flexible?` (${su.flexible} flexible, ${su.core} core)`:''}. At the busiest period ${plural(su.peakNeed,'class','classes')} need${su.peakNeed===1?'s':''} cover and <b>${su.peakFree}</b> teacher${su.peakFree===1?' is':'s are'} free.</p>`;
+  if(!Object.keys(S.d.mergeRules||{}).length)o+=`<p class="muted small">No joining rules are set yet, so no classes will be joined. Add them under School setup → When classes may join.</p>`;
+  if(r.complete)o+=`<p class="muted small">Nothing below is saved or sent. These are ready-made choices to look at; picking one comes with the approval step.</p>`+planOptions(r);
+  else{o+=`<div class="banner red">${ic('alert')}<div><b>No complete arrangement is possible.</b> Every rule was tried, so Slotify will not invent one. What stops it:<ul style="margin:6px 0 0;padding-left:18px">${r.why.map(w=>`<li>${h(w)}</li>`).join('')}</ul></div></div>
+    <p class="muted small" style="margin-top:10px">The closest arrangement is shown for information only. The periods marked "no valid cover" need a decision from you, for example a teacher outside school or a class sent home early.</p>`+planOptions(r)}
+  return o+`</section>`;
+}
+function whatIfCard(date){
+  let o=`<section class="card"><div class="row wrap between"><div><h3 style="margin:0">If someone is away</h3><p class="muted small" style="margin:2px 0 0">A ready answer for each teacher, so a late message ("I can't come") already has an arrangement waiting.</p></div>${S.ui.standby?'':`<button class="btn sec sm" data-a="standby-run">Check everyone</button>`}</div>`;
+  if(S.ui.standby){const ctx=engineCtx();let st;try{st=Engine.standby(ctx,date,teacherIds())}catch(e){console.error(e);st={}}
+    o+=`<div class="scroll"><table class="tbl"><thead><tr><th>Teacher</th><th>Lessons that day</th><th>Ready answer</th><th></th></tr></thead><tbody>${teacherIds().map(t=>{const x=st[t];if(!x)return '';
+      return `<tr><td>${h(tName(t))}</td><td>${x.lessons}</td><td>${!x.lessons?'<span class="muted">No lessons</span>':x.complete?`<span class="badge green">${ic('check')}Ready</span> <span class="muted small">${h(x.best?x.best.label:'')}</span>`:`<span class="badge red">Needs a decision</span>`}</td>
+      <td>${x.lessons?`<button class="btn sec sm" data-a="whatif" data-k="${h(t)}">Show</button>`:''}</td></tr>`}).join('')}</tbody></table></div>`}
+  o+=`</section>`;
+  if(S.ui.whatif&&T(S.ui.whatif))o+=planCard(date,{[S.ui.whatif]:'all'},`If ${tName(S.ui.whatif)} is away all day`)+`<div class="row" style="margin:-4px 0 12px"><button class="btn sec sm" data-a="whatif-clear">Close this</button></div>`;
   return o;
 }
 function awayOpen(){

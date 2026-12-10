@@ -157,6 +157,9 @@ const A={
   'imp-apply':async()=>{const r=S.imp;if(!r)return;closeModal();let ok=true;for(const cid in r.cells)ok=(await saveCells(cid,r.cells[cid]))&&ok;if(ok)toast(`${plural(r.okRows,'period')} put into the draft. Check, then publish.`)},
   /* cover */
   'away-open':awayOpen,
+  'standby-run':()=>{S.ui.standby=true;render()},
+  'whatif':d=>{S.ui.whatif=d.k;render()},
+  'whatif-clear':()=>{S.ui.whatif=null;render()},
   'away-save':async()=>{const tid=fv('t'),from=fv('from'),to=fv('to'),part=fv('part'),why=fv('why');if(!tid||!from){toast('Pick a teacher and a date.','err');return}
     const ds=schoolDaysBetween(from,to);if(!ds.length){toast('No school days in those dates.','err');return}closeModal();
     if((await call('slotify_set_absences',{p_teacher:tid,p_dates:ds,p_part:part,p_why:why})).ok)toast(`${tName(tid)} marked away for ${plural(ds.length,'day')}.`)},

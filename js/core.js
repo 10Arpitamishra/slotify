@@ -230,6 +230,32 @@ function mayJoin(sid,cids){const r=mergeRuleOf(sid);if(!r)return{ok:false,why:`N
   if((r.classes||[]).length){const bad=cids.filter(c=>!r.classes.includes(c));if(bad.length)return{ok:false,why:`${sName(sid)} may only be joined for ${r.classes.map(cName).join(', ')}.`}}
   return{ok:true,why:''}}
 
+
+/* ---------- absence engine adapter: gives js/engine.js a plain copy of the school ---------- */
+function engineCtx(){
+  const d=S.d,pick=(o,f)=>Object.fromEntries(Object.entries(o||{}).map(([k,v])=>[k,f(v)]));
+  return{dayIndex:dayIdx,nPeriods:nPeriods,days:days(),
+    teachers:pick(d.teachers,t=>({name:t.name,subjects:t.subjects||[],maxPerDay:+t.maxPerDay||0})),
+    classes:pick(d.classes,c=>({name:c.name,strength:+c.strength||0,ct:c.ct||''})),
+    subjects:pick(d.subjects,s=>({name:s.name,kind:s.kind,open:!!s.open})),
+    rooms:pick(d.rooms,r=>({name:r.name,type:r.type,capacity:+r.capacity||0,shared:!!r.shared,home:r.home||''})),
+    live:d.live||{},mergeRules:pick(d.mergeRules,r=>({classes:r.classes||[],max:+r.max||0})),
+    rules:{maxPerDay:+(P()&&P().maxPerDay)||0,maxInRow:+(P()&&P().maxInRow)||0},defaultRoomCapacity:30,
+    covers:Object.values(d.covers||{}).filter(c=>c.sub).map(c=>({date:c.date,cid:c.cid,p:+c.p,sub:c.sub})),
+    classOut:(date,cid)=>!!classOut(date,cid),closedOn:date=>!!closedOn(date)};
+}
+/* who is away on a date, in the engine's form: 'all' or a list of periods */
+function engineAway(date,only){
+  const m={},aw=awayOn(date);
+  for(const t in aw){if(only&&only!==t)continue;const i=aw[t];m[t]=i.part==='full'||!i.part?'all':{periods:Array.from({length:nPeriods(dayIdx(date))},(_,k)=>k+1).filter(p=>partCovers(i.part,p))}}
+  return m;
+}
+function absencePlan(date,away){
+  const ctx=engineCtx();const r=Engine.planDay(ctx,date,away);
+  r.checked=r.options.map(o=>Engine.validate(ctx,date,away,o));
+  return r;
+}
+
 /* ---------- ui primitives ---------- */
 function toast(msg,kind){const box=document.getElementById('toasts');const el=document.createElement('div');el.className='toast'+(kind==='err'?' err':'');el.textContent=msg;box.appendChild(el);while(box.children.length>3)box.firstChild.remove();setTimeout(()=>el.remove(),kind==='err'?6000:3500)}
 let modalCb=null;
