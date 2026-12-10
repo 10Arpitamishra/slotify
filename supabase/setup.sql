@@ -150,6 +150,17 @@ create table if not exists app.notifications(
   needs_ack boolean not null default false,
   created_at timestamptz not null default now(), read_at timestamptz, ack_at timestamptz);
 create unique index if not exists notifications_once on app.notifications(to_id, kind, ref);
+
+-- ------------------------------------------------------------ Phase 6: one teacher asks another to take a period (optionally swapping lessons)
+create table if not exists app.swaps(
+  id uuid primary key default gen_random_uuid(),
+  date date not null, class_id text not null, period int not null,
+  from_id text not null, to_id text not null,
+  back_class text, back_period int,       -- optional: the first teacher takes this lesson of the second in return
+  reason text not null default '',
+  status text not null default 'asked' check (status in ('asked','accepted','declined','approved','rejected','cancelled')),
+  created_at timestamptz not null default now(), decided_at timestamptz, decided_by text);
+create index if not exists swaps_date_idx on app.swaps(date);
 create index if not exists notifications_to_idx on app.notifications(to_id, created_at desc);
 
 create or replace function app.log_t(p_token text, p_action text, p_target text, p_detail jsonb) returns void
@@ -443,6 +454,9 @@ begin
                  from app.covers where date >= since),
     'notes', (select coalesce(jsonb_object_agg(id, jsonb_build_object('date',date,'cid',class_id,'p',period,'tid',teacher_id,'text',text)), '{}')
                 from app.notes where date >= since),
+    'swaps', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'date',date,'cid',class_id,'p',period,'from',from_id,'to',to_id,'bcid',back_class,'bp',back_period,
+                'reason',reason,'status',status,'at',created_at) order by date, period), '[]')
+                from app.swaps where date >= since and ((me.role = 'admin' or app.deputy(me.id)) or from_id = me.id or to_id = me.id)),
     'delegations', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'principal',principal_id,'delegate',delegate_id,'from',from_d,'to',to_d) order by from_d), '[]')
                 from app.delegations where not revoked and to_d >= app.school_today() and (me.role = 'admin' or delegate_id = me.id)),
     'merges', (select coalesce(jsonb_agg(jsonb_build_object('id',id,'date',date,'p',period,'host',host_class,'guest',guest_class,'hs',host_subject,'ht',host_teacher,
@@ -1018,6 +1032,109 @@ begin
   me := app.who(p_token);
   update app.notifications set ack_at = now(), read_at = coalesce(read_at, now()) where id = p_id and to_id = me.id and needs_ack;
   if not found then raise exception 'not_found'; end if;
+end $$;
+
+
+-- ------------------------------------------------------------ Phase 6: swaps
+-- is this teacher free in this period on this date? (no lesson of their own, no cover duty, not away)
+create or replace function app.teacher_free(p_tid text, p_date date, p_period int) returns boolean
+language plpgsql stable security definer set search_path = app as $$
+declare di int := extract(isodow from p_date)::int - 1; a app.absences; la int;
+begin
+  if exists (select 1 from app.slots_live where teacher_id = p_tid and day = di and period = p_period) then return false; end if;
+  if exists (select 1 from app.covers where sub_id = p_tid and date = p_date and period = p_period) then return false; end if;
+  if exists (select 1 from app.merges m where m.status = 'active' and m.date = p_date and m.period = p_period and m.released_id = p_tid) then return false; end if;
+  select * into a from app.absences where teacher_id = p_tid and date = p_date;
+  if found then
+    la := coalesce(nullif((select lunch_after from app.settings where id = 1), 0), (jsonb_array_length((select periods from app.settings where id = 1)) + 1) / 2);
+    if a.part = 'full' or (a.part = 'first' and p_period <= la) or (a.part = 'second' and p_period > la) or (a.part like 'p:%' and p_period::text = any(string_to_array(substr(a.part, 3), ','))) then return false; end if;
+  end if;
+  return true;
+end $$;
+
+create or replace function public.slotify_ask_swap(p_token text, p jsonb) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; d date := (p->>'date')::date; di int; per int := (p->>'p')::int; cid text := p->>'cid'; toid text := p->>'to';
+        bc text := nullif(p->>'back_class',''); bp int := nullif(p->>'back_p','')::int; sid text; sw uuid;
+begin
+  me := app.who(p_token);
+  if me.role <> 'teacher' then raise exception 'not_allowed'; end if;
+  di := extract(isodow from d)::int - 1;
+  if di < 0 or d < app.school_today() or d > app.school_today() + 30 then raise exception 'not_found'; end if;
+  if toid is null or toid = me.id or not exists (select 1 from app.people where id = toid and role = 'teacher' and active) then raise exception 'not_found'; end if;
+  select subject_id into sid from app.slots_live where class_id = cid and day = di and period = per and teacher_id = me.id;
+  if not found then raise exception 'not_allowed'; end if;
+  if not app.teacher_free(toid, d, per) then raise exception 'not_allowed'; end if;
+  if (bc is null) <> (bp is null) then raise exception 'not_allowed'; end if;
+  if bc is not null then
+    if not exists (select 1 from app.slots_live where class_id = bc and day = di and period = bp and teacher_id = toid) then raise exception 'not_allowed'; end if;
+    if bp = per or not app.teacher_free(me.id, d, bp) then raise exception 'not_allowed'; end if;
+  end if;
+  if exists (select 1 from app.swaps where date = d and class_id = cid and period = per and status in ('asked','accepted')) then raise exception 'not_allowed'; end if;
+  if (select count(*) from app.swaps where from_id = me.id and created_at > now() - interval '1 day') >= 10 then raise exception 'too_many'; end if;
+  insert into app.swaps(date, class_id, period, from_id, to_id, back_class, back_period, reason)
+  values (d, cid, per, me.id, toid, bc, bp, left(coalesce(p->>'reason',''), 200)) returning id into sw;
+  perform app.notify(toid, 'swap_ask', me.name || ' asks you to take P' || per || ' on ' || d, 'Class ' || (select name from app.classes where id = cid) || case when bc is not null then ', and you take theirs in return' else '' end, sw::text, false);
+  perform app.bump();
+end $$;
+
+create or replace function public.slotify_answer_swap(p_token text, p_id uuid, p_accept boolean) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; w app.swaps;
+begin
+  me := app.who(p_token);
+  select * into w from app.swaps where id = p_id and to_id = me.id and status = 'asked';
+  if not found then raise exception 'not_found'; end if;
+  if p_accept and not app.teacher_free(me.id, w.date, w.period) then raise exception 'not_allowed'; end if;
+  update app.swaps set status = case when p_accept then 'accepted' else 'declined' end, decided_at = now(), decided_by = me.id where id = p_id;
+  perform app.notify(w.from_id, 'swap_answer', me.name || case when p_accept then ' accepted your swap' else ' cannot take your period' end, w.date::text || ' P' || w.period, p_id::text || p_accept::text, false);
+  if p_accept then perform app.notify_office('swap_new', 'A swap is waiting for approval', w.date::text || ' P' || w.period, p_id::text); end if;
+  perform app.bump();
+end $$;
+
+create or replace function public.slotify_cancel_swap(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; w app.swaps;
+begin
+  me := app.who(p_token);
+  select * into w from app.swaps where id = p_id and status in ('asked','accepted');
+  if not found then raise exception 'not_found'; end if;
+  if w.from_id <> me.id and not (me.role = 'admin' or app.deputy(me.id)) then raise exception 'not_allowed'; end if;
+  update app.swaps set status = 'cancelled', decided_at = now(), decided_by = me.id where id = p_id;
+  perform app.notify(w.to_id, 'swap_answer', 'A swap was cancelled', w.date::text || ' P' || w.period, p_id::text || 'cancelled', false);
+  perform app.bump();
+end $$;
+
+-- the office approves a swap both teachers agreed to: it is saved as cover (and, for a two-way swap, a second cover)
+create or replace function public.slotify_decide_swap(p_token text, p_id uuid, p_approve boolean) returns void
+language plpgsql security definer set search_path = app, extensions as $$
+declare me app.people; w app.swaps; di int; s1 text; s2 text;
+begin
+  me := app.office(p_token);
+  select * into w from app.swaps where id = p_id and status = 'accepted';
+  if not found then raise exception 'not_found'; end if;
+  if not p_approve then
+    update app.swaps set status = 'rejected', decided_at = now(), decided_by = me.id where id = p_id;
+    perform app.notify(w.from_id, 'swap_answer', 'The office did not approve the swap', w.date::text || ' P' || w.period, p_id::text || 'rejected', false);
+    perform app.notify(w.to_id, 'swap_answer', 'The office did not approve the swap', w.date::text || ' P' || w.period, p_id::text || 'rejected', false);
+    perform app.bump(); return;
+  end if;
+  di := extract(isodow from w.date)::int - 1;
+  if not app.teacher_free(w.to_id, w.date, w.period) then raise exception 'not_allowed'; end if;
+  select subject_id into s1 from app.slots_live where class_id = w.class_id and day = di and period = w.period and teacher_id = w.from_id;
+  if not found then raise exception 'not_allowed'; end if;
+  if w.back_class is not null then
+    select subject_id into s2 from app.slots_live where class_id = w.back_class and day = di and period = w.back_period and teacher_id = w.to_id;
+    if not found or not app.teacher_free(w.from_id, w.date, w.back_period) then raise exception 'not_allowed'; end if;
+  end if;
+  perform public.slotify_set_covers(p_token, jsonb_build_array(jsonb_build_object('date', w.date, 'cid', w.class_id, 'p', w.period, 'absent', w.from_id, 'sub', w.to_id, 'self', false, 'subj', coalesce(s1, ''), 'r', '')));
+  if w.back_class is not null then
+    perform public.slotify_set_covers(p_token, jsonb_build_array(jsonb_build_object('date', w.date, 'cid', w.back_class, 'p', w.back_period, 'absent', w.to_id, 'sub', w.from_id, 'self', false, 'subj', coalesce(s2, ''), 'r', '')));
+  end if;
+  update app.swaps set status = 'approved', decided_at = now(), decided_by = me.id where id = p_id;
+  perform app.notify(w.from_id, 'swap_answer', 'Your swap was approved', w.date::text || ' P' || w.period, p_id::text || 'approved', false);
+  perform app.log_t(p_token, 'swap_approve', p_id::text, jsonb_build_object('date', w.date));
+  perform app.bump();
 end $$;
 
 -- ------------------------------------------------------------ School IDs
