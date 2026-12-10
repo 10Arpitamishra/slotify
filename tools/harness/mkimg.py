@@ -35,3 +35,15 @@ sheet('img/5_unclear.png',['Class 7','1. Farhan Ali','2. Lakshmi Pillai','3. Om 
 sheet('img/6_dups.png',['Class 3','1. Aarav Sharma','2. Aarav Sharma','3. Zoya Ahmed'],R)
 # 7 existing IDs
 sheet('img/7_ids.png',['Class 8','STU-2026-0900 Kiran Rao','STU-2026-0901 Leela Das'],R)
+# 8 a text PDF (class 2) — written by hand so no extra package is needed
+def _pdf(path, lines):
+    body = 'BT /F1 18 Tf 72 740 Td 24 TL ' + ' '.join(f'({l}) Tj T*' for l in lines) + ' ET'
+    objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+            f'<< /Length {len(body)} >>\nstream\n{body}\nendstream', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    out, offs = '%PDF-1.4\n', []
+    for i, o in enumerate(objs, 1): offs.append(len(out)); out += f'{i} 0 obj\n{o}\nendobj\n'
+    x = len(out); out += f'xref\n0 {len(objs)+1}\n0000000000 65535 f \n' + ''.join(f'{o:010d} 00000 n \n' for o in offs)
+    out += f'trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF'
+    open(path, 'w').write(out)
+_pdf('img/8_class2.pdf', ['Class 2', '1. Pranav Reddy', '2. Anika Sen', '3. Veer Chopra'])

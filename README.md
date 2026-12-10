@@ -125,6 +125,17 @@ On **Setup** you will find three helpers. They only read your data and never cha
 
 Class size always comes from the **student list**. A typed number is only used for a class that has no students yet. A room can belong to a class (its own classroom) and its size is checked against that class.
 
+## When a teacher is away: the whole-school plan
+
+On **Cover plan**, Slotify now shows the effect of every absence on the whole school and up to three ready arrangements, best first. Each arrangement was checked again against every rule by a second, independent checker before you see it.
+
+- Any free teacher can cover any class, not only one who teaches the subject. A teacher who does not teach the subject *supervises* (sets work and watches). A supervised lesson is never counted as taught.
+- If nobody is free, a class may join another class's lesson, but only where **When classes may join** allows it and the group fits the room.
+- Revision, Activity and PT (subjects open to any class) can be combined to free a teacher.
+- If no complete arrangement exists, Slotify says exactly why and shows the closest one for information. It never invents a cover.
+- **If someone is away** gives a ready answer for every teacher, so a message sent 30 minutes before school already has an arrangement waiting.
+- This is a **preview**. Nothing is saved or sent; choosing an arrangement comes with the approval step in a later release.
+
 ## PIN slips
 
 **People & PINs → PIN slips** (or the *Hand out PIN slips* step). Pick a class (or everyone), select people, and press **Print or download slips**. Each slip has the school name, the person, class, School ID, first PIN and sign-in steps. Choose **Download PDF**, **Print slips** or **Copy for Excel**.
@@ -163,13 +174,14 @@ Plain HTML, CSS and JavaScript — no build step, no frameworks, no dependencies
 index.html            page shell
 config.js             Supabase URL + publishable key
 css/app.css           styles
+js/engine.js          absence engine: plain deterministic rules, also run by the tests
 js/core.js            helpers, state, timetable checks, cover logic
 js/api.js             calls to Supabase (/rest/v1/rpc/slotify_*), session, refresh
 js/admin.js           office screens
 js/roles.js           teacher and student screens
 js/main.js            sign-in, routing, actions, start-up
 js/importer.js        photo/PDF reading, roster parsing, import flow, PIN slip PDF
-tests/                node --test tests/importer.test.js tests/sql.test.js
+tests/                node --test tests/importer.test.js tests/sql.test.js tests/engine.test.js
 tools/harness/        local test database, API tests and browser tests (see its README)
 sw.js                 offline cache
 supabase/setup.sql    tables (schema `app`, RLS on, no grants) + slotify_* API functions
