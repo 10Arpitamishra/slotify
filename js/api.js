@@ -26,6 +26,8 @@ const ERR={
 };
 /* Errors that mean the database is older than the website (setup.sql was not re-run after an update) */
 const NEEDS_DB_UPDATE="Your database needs the latest Slotify update. Ask whoever runs your Supabase project to open SQL Editor, paste the newest supabase/setup.sql and press Run (it keeps all your data). Nothing was changed.";
+/* The database version this website needs. Must equal app.schema_version() in supabase/setup.sql. */
+const NEED_SCHEMA=7;
 const lsGet=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};
 const lsSet=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch{}};
 
@@ -38,12 +40,14 @@ async function rpc(fn,args){
   if(!r.ok){const e={code:(j&&j.message)||('http_'+r.status),status:r.status,pg:j&&j.code,detail:j&&j.details,hint:j&&j.hint,fn};console.warn('Slotify:',fn,r.status,j);throw e}
   return j;
 }
+/* short technical tail, so a screenshot of the error tells us exactly what failed */
+const errTail=e=>` (${e?.fn||'?'}: ${e?.pg||e?.status||'?'})`;
 function errMsg(e){
   if(e?.code==='network')return "Can't reach the internet. Check your connection and try again. Nothing was changed.";
   if(e?.code==='no_config')return 'This copy of Slotify is not connected to a database yet. Fill in config.js (see README).';
-  if(e?.status===404||e?.pg==='PGRST202')return S.token?NEEDS_DB_UPDATE:"The database isn't set up yet. Run supabase/setup.sql in Supabase (see README).";
+  if(e?.status===404||e?.pg==='PGRST202')return S.token?NEEDS_DB_UPDATE+errTail(e):"The database isn't set up yet. Run supabase/setup.sql in Supabase (see README).";
   if(ERR[e?.code])return ERR[e.code];
-  if(/requires a WHERE clause/i.test(e?.code||''))return NEEDS_DB_UPDATE;
+  if(/requires a WHERE clause/i.test(e?.code||''))return NEEDS_DB_UPDATE+errTail(e);
   if(e?.pg==='57014')return 'The database took too long to answer. Please try again with fewer rows at a time. Nothing was changed.';
   if(e?.status>=500||e?.status===0)return 'The database is not answering right now (it may be waking up after a holiday pause). Wait a minute and try again. Nothing was changed.';
   return `Slotify couldn't finish this. The database said: “${String(e?.code||'unknown error').slice(0,160)}”. Nothing was changed. Try again; if it keeps happening, re-run supabase/setup.sql in Supabase.`;
@@ -65,6 +69,7 @@ function ingest(j){
   for(const k of ['versions','requests','notices','imports','audit'])if(Array.isArray(j[k]))d[k]=j[k];
   d.rawSettings=s;
   S.d=d;S.me=j.me;S.stamp=j.stamp||0;
+  S.dbBehind=(+(j.meta&&j.meta.schema)||0)<NEED_SCHEMA;
 }
 let rP=null;
 function refresh(){

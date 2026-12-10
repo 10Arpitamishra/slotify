@@ -326,11 +326,18 @@ begin
 end $$;
 
 -- ------------------------------------------------------------ sign-in
+-- Which version of this script the database has. The website knows the version it needs and
+-- tells the admin up front if the database is behind (instead of failing later with a vague error).
+-- Raise this number whenever a release needs a database change.
+create or replace function app.schema_version() returns int
+language sql immutable as $$ select 7 $$;
+
 create or replace function public.slotify_status() returns jsonb
 language sql stable security definer set search_path = app as $$
   select jsonb_build_object(
     'needs_admin', not exists (select 1 from app.people where role = 'admin'),
-    'school', (select school_name from app.settings where id = 1))
+    'school', (select school_name from app.settings where id = 1),
+    'schema', app.schema_version())
 $$;
 
 create or replace function public.slotify_login(p_id text, p_pin text) returns jsonb
@@ -407,7 +414,7 @@ begin
     'me', jsonb_build_object('id', me.id, 'role', me.role, 'deputy', app.deputy(me.id), 'name', me.name, 'class_id', me.class_id, 'must_change', me.must_change, 'has_recovery', me.recovery_hash is not null),
     'stamp', s.stamp,
     'settings', to_jsonb(s) - 'setup_code',
-    'meta', jsonb_build_object('version', s.live_version, 'at', s.published_at, 'note', s.publish_note,
+    'meta', jsonb_build_object('schema', app.schema_version(), 'version', s.live_version, 'at', s.published_at, 'note', s.publish_note,
               'by', (select name from app.people where id = s.published_by)),
     'subjects', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'short',short,'kind',kind,'c',color,'open',open)), '{}') from app.subjects),
     'rooms', (select coalesce(jsonb_object_agg(id, jsonb_build_object('name',name,'type',type,'capacity',capacity,'shared',shared,'home',coalesce(home_class,''))), '{}') from app.rooms),
@@ -1345,6 +1352,8 @@ do $$ declare f record; begin
   end loop;
 end $$;
 
+-- wake every open browser so it reloads and sees the new database
+select app.bump();
 notify pgrst, 'reload schema';
 
 -- ------------------------------------------------------------ done
