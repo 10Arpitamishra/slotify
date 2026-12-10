@@ -3,6 +3,10 @@
    Slotify — teacher and student screens, made for phones
    ========================================================= */
 const TTABS=[['day','My day','home'],['week','My week','week'],['leave','Leave & help','inbox'],['cal','Calendar','cal'],['notices','Notices','bell']];
+const OFFICE_TAB=['office','Office','key'];
+const tTabs=()=>S.me&&S.me.deputy&&!S.ui.as?[...TTABS,OFFICE_TAB]:TTABS;
+/* a teacher standing in for the principal gets the office tools: approvals and the cover plan */
+function tOffice(){const ot=S.ui.otab||'req';return (ot==='cover'?delegCard():'')+`<div class="row" style="margin:8px 0"><button class="btn ${ot==='req'?'':'sec'} sm" data-a="otab" data-k="req">Approvals</button><button class="btn ${ot==='cover'?'':'sec'} sm" data-a="otab" data-k="cover">Cover plan</button></div>`+(ot==='cover'?aCover():aRequests())}
 const STABS=[['periods','Periods','clock'],['cal','Calendar','cal'],['notices','Notices','bell']];
 function phoneShell(title,sub,tabs,content){
   const tab=S.ui.tab;
@@ -23,11 +27,11 @@ function brkLine(n,di){const b=(P().breaks||[]).find(x=>+x.after===n);return b&&
 
 /* ----- teacher ----- */
 function tDay(tid){
-  const date=S.ui.tdate;let o=dateBar('tdate',date);const ck=dayChecks(date);if(ck.stop)return `<h1>My day</h1>`+o+ck.stop;const di=ck.di;
+  const date=S.ui.tdate;let o=notifCard()+dateBar('tdate',date);const ck=dayChecks(date);if(ck.stop)return `<h1>My day</h1>`+o+ck.stop;const di=ck.di;
   for(const e of eventsOn(date))if(!(e.kind==='duty'&&!(e.teachers||[]).includes(tid)))o+=`<div class="banner">${ic('cal')}<div><b>${h(KINDS[e.kind]||'')}: ${h(e.title)}</b>${(e.classes||[]).length?' — '+h(e.classes.map(cName).join(', ')):''}${e.note?`<div class="small">${h(e.note)}</div>`:''}</div></div>`;
   for(const m of (S.d.merges||[]).filter(m=>m.date===date&&m.ht===tid))o+=`<div class="banner">${ic('info')}<div><b>P${m.p} · ${h(cName(m.guest))} joins your ${h(cName(m.host))} class</b><div class="small">${h(sName(m.hs))} goes on as planned. Expect about ${h(String((S.d.classes[m.host]||{}).strength+(S.d.classes[m.guest]||{}).strength||''))} students in total.</div></div></div>`;
   const away=awayOn(date)[tid];
-  if(away&&!away.pending)o+=`<div class="banner amber">${ic('info')}<div>You are marked away (${h(away.why)}, ${PARTS[away.part]}). Your classes are being covered.</div></div>`;
+  if(away&&!away.pending)o+=`<div class="banner amber">${ic('info')}<div>You are marked away (${h(away.why)}, ${partLabel(away.part)}). Your classes are being covered.</div></div>`;
   const own=teacherDay('live',tid,di);const cov=coversOn(date).filter(c=>c.sub===tid);let count=0;
   periods().slice(0,nPeriods(di)).forEach((pp,ix)=>{const n=ix+1;const mine=own.find(x=>x.p===n);const cv=cov.find(c=>+c.p===n);const now=isNow(date,pp);
     const when=`<div class="when"><b>P${n}</b>${h(pp.start)}</div>`;
@@ -50,7 +54,7 @@ function tLeave(tid){const rs=reqList().filter(r=>r.tid===tid);
   <h2>My requests</h2>${rs.length?`<div class="col">${rs.map(r=>reqCard(r,false)).join('')}</div>`:'<p class="muted">You haven\'t sent any yet.</p>'}`}
 function reqOpen(type){const td=today();
   const body=type==='problem'?`<label class="f">What's wrong?<span class="hint">e.g. "Thursday P4 I'm in 7-C and 8-A both" or "Lab 1 is under repair"</span><textarea class="prose" name="reason" maxlength="500"></textarea></label>`
-   :`<div class="fgrid"><label class="f">${type==='today'?'Date':'From'}<input type="date" name="from" value="${td}" ${type==='today'?'readonly':''}></label>${type==='leave'?`<label class="f">To<input type="date" name="to" value=""></label>`:''}<label class="f">Part of day<select name="part">${Object.entries(PARTS).map(([k,l])=>opt(k,l)).join('')}</select></label></div><label class="f">Reason (optional)<span class="hint">Only the school office sees this</span><input type="text" name="reason" maxlength="200"></label>`;
+   :`<div class="fgrid"><label class="f">${type==='today'?'Date':'From'}<input type="date" name="from" value="${td}" ${type==='today'?'readonly':''}></label>${type==='leave'?`<label class="f">To<input type="date" name="to" value=""></label>`:''}</div>${partPicker('full')}<label class="f">Reason (optional)<span class="hint">Only the school office sees this</span><input type="text" name="reason" maxlength="200"></label>`;
   modal(RTYPE[type],body+`<input type="hidden" name="type" value="${type}">`,`<button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="req-save">${ic('send')}Send to office</button>`)}
 function noteOpen(cid,p){const date=S.ui.tdate;const ex=Object.values(S.d.notes).find(z=>z.date===date&&z.cid===cid&&+z.p===+p);
   modal(`Class note · ${cName(cid)} · P${p}`,`<label class="f">What was done / homework<span class="hint">Other teachers (e.g. a cover teacher) can read it. Leave empty to delete.</span><textarea class="prose" name="text" maxlength="400">${h(ex?ex.text:'')}</textarea></label><input type="hidden" name="cid" value="${h(cid)}"><input type="hidden" name="p" value="${h(p)}">`,`<button class="btn sec" data-a="close">Cancel</button><button class="btn" data-a="note-save">Save note</button>`)}
